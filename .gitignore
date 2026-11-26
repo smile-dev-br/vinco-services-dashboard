@@ -1,0 +1,16 @@
+# Configuração local (copie de .env.example)
+.env
+
+# Banco de dados e arquivos gerados pelo painel
+data/
+
+# Anotações pessoais de trabalho
+history.md
+
+# Sistema / editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+node_modules/

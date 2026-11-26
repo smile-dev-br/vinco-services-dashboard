@@ -1,0 +1,7 @@
+{
+  "uuid": "vinco@vinco",
+  "name": "Vinco",
+  "description": "Links, projetos Docker e documentação do Vinco, seu painel de serviços (localhost:9081) direto na barra, ao lado do relógio.",
+  "shell-version": ["50"],
+  "url": "http://localhost:9081"
+}

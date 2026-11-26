@@ -1,0 +1,999 @@
+'use strict';
+// Vinco — servidor HTTP sem dependências externas.
+// Usa apenas módulos nativos do Node (http, fs, path, node:sqlite).
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+const { spawn } = require('node:child_process');
+
+const PORT = Number(process.env.PORT || 9081);
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const VENDOR_DIR = path.join(__dirname, '..', 'vendor'); // docsify baixado no build da imagem
+// Pasta do host onde ficam as documentações. Montada no MESMO caminho, somente leitura.
+const DOCS_ROOT = (process.env.DOCS_ROOT || '').replace(/\/+$/, '');
+const DOCKER_SOCKET = process.env.DOCKER_SOCKET || '/var/run/docker.sock';
+const DOCKER_CONTROL = String(process.env.DOCKER_CONTROL || 'false') === 'true';
+const HOST_LABEL = process.env.HOST_LABEL || '';
+// Pasta (do host) com os projetos docker compose. Montada no MESMO caminho dentro do container.
+const PROJECTS_DIR = (process.env.PROJECTS_DIR || '').replace(/\/+$/, '');
+
+/* ------------------------------------------------------------------ */
+/* Banco de dados                                                      */
+/* ------------------------------------------------------------------ */
+fs.mkdirSync(DATA_DIR, { recursive: true });
+// O banco se chamava painel.db: renomeia uma única vez para não perder nada
+for (const ext of ['', '-wal', '-shm']) {
+  const oldFile = path.join(DATA_DIR, `painel.db${ext}`);
+  const newFile = path.join(DATA_DIR, `vinco.db${ext}`);
+  if (fs.existsSync(oldFile) && !fs.existsSync(path.join(DATA_DIR, 'vinco.db'))) fs.renameSync(oldFile, newFile);
+}
+const db = new DatabaseSync(path.join(DATA_DIR, 'vinco.db'));
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+  CREATE TABLE IF NOT EXISTS categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    icon TEXT NOT NULL DEFAULT 'folder',
+    color TEXT NOT NULL DEFAULT 'coral',
+    position INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'url',
+    description TEXT NOT NULL DEFAULT '',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    file TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
+
+function seed() {
+  const count = db.prepare('SELECT COUNT(*) AS n FROM categories').get().n;
+  if (count > 0) return;
+  const addCat = db.prepare('INSERT INTO categories (name, icon, color, position) VALUES (?, ?, ?, ?)');
+  const addLink = db.prepare(
+    'INSERT INTO links (category_id, name, url, type, description, pinned, position) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  );
+  // Exemplos do primeiro uso (o banco vazio recebe isto uma única vez; edite ou apague pela interface)
+  const data = [
+    ['Primeiros passos', 'star', 'coral', [
+      ['Documentação do Docker', 'https://docs.docker.com/', 'doc', 'Guias e referência do Docker', 1],
+      ['Docker Hub', 'https://hub.docker.com/', 'url', 'Imagens prontas para usar', 0],
+    ]],
+    ['Ferramentas', 'briefcase', 'sky', [
+      ['GitHub', 'https://github.com/', 'url', 'Código e projetos', 1],
+      ['Google Agenda', 'https://calendar.google.com/', 'url', 'Agenda e reuniões', 0],
+    ]],
+  ];
+  db.exec('BEGIN');
+  data.forEach(([name, icon, color, links], ci) => {
+    const catId = addCat.run(name, icon, color, ci).lastInsertRowid;
+    links.forEach(([n, u, t, d, p], li) => addLink.run(catId, n, u, t, d, p, li));
+  });
+  db.exec('COMMIT');
+}
+seed();
+
+const q = {
+  categories: db.prepare('SELECT * FROM categories ORDER BY position, id'),
+  links: db.prepare('SELECT * FROM links ORDER BY position, id'),
+  catById: db.prepare('SELECT * FROM categories WHERE id = ?'),
+  linkById: db.prepare('SELECT * FROM links WHERE id = ?'),
+  insCat: db.prepare('INSERT INTO categories (name, icon, color, position) VALUES (?, ?, ?, (SELECT COALESCE(MAX(position),0)+1 FROM categories))'),
+  updCat: db.prepare('UPDATE categories SET name = ?, icon = ?, color = ? WHERE id = ?'),
+  delCat: db.prepare('DELETE FROM categories WHERE id = ?'),
+  posCat: db.prepare('UPDATE categories SET position = ? WHERE id = ?'),
+  insLink: db.prepare(`INSERT INTO links (category_id, name, url, type, description, pinned, position)
+    VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position),0)+1 FROM links WHERE category_id = ?))`),
+  updLink: db.prepare('UPDATE links SET category_id = ?, name = ?, url = ?, type = ?, description = ?, pinned = ? WHERE id = ?'),
+  delLink: db.prepare('DELETE FROM links WHERE id = ?'),
+  posLink: db.prepare('UPDATE links SET position = ? WHERE id = ?'),
+};
+
+/* ------------------------------------------------------------------ */
+/* Docker (API via socket unix)                                        */
+/* ------------------------------------------------------------------ */
+function dockerRequest(method, apiPath, timeout = 4000) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ socketPath: DOCKER_SOCKET, path: apiPath, method, timeout }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (body += c));
+      res.on('end', () => {
+        if (res.statusCode >= 400) return reject(new Error(`Docker ${res.statusCode}: ${body.slice(0, 200)}`));
+        try { resolve(body ? JSON.parse(body) : null); } catch { resolve(body); }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('Docker timeout')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+let selfId = '';
+try { selfId = fs.readFileSync('/etc/hostname', 'utf8').trim(); } catch { /* ignore */ }
+
+async function dockerOverview() {
+  const [version, containers] = await Promise.all([
+    dockerRequest('GET', '/version').catch(() => null),
+    dockerRequest('GET', '/containers/json?all=1'),
+  ]);
+  const aliases = new Map(q.serviceNames.all().map((r) => [r.key, r.name]));
+  const list = containers
+    .map((c) => {
+      const labels = c.Labels || {};
+      const seen = new Set();
+      const ports = (c.Ports || [])
+        .filter((p) => p.PublicPort && p.Type === 'tcp')
+        .filter((p) => {
+          const k = `${p.PublicPort}:${p.PrivatePort}`;
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        })
+        .map((p) => ({ public: p.PublicPort, private: p.PrivatePort, ip: p.IP }))
+        .sort((a, b) => a.public - b.public);
+      const status = c.Status || '';
+      const health = /\(healthy\)/.test(status) ? 'healthy'
+        : /\(unhealthy\)/.test(status) ? 'unhealthy'
+        : /\(health: starting\)/.test(status) ? 'starting' : '';
+      const rawName = (c.Names?.[0] || '').replace(/^\//, '');
+      const project = labels['com.docker.compose.project'] || '';
+      const service = labels['com.docker.compose.service'] || '';
+      const key = project && service ? `${project}/${service}` : `/${rawName}`;
+      return {
+        id: c.Id.slice(0, 12),
+        key,
+        alias: aliases.get(key) || labels['dashboard.name'] || '',
+        name: rawName,
+        image: c.Image,
+        state: c.State,
+        status,
+        health,
+        created: c.Created,
+        project: labels['com.docker.compose.project'] || '',
+        service: labels['com.docker.compose.service'] || '',
+        workdir: labels['com.docker.compose.project.working_dir'] || '',
+        url: labels['dashboard.url'] || '',
+        hidden: labels['dashboard.hide'] === 'true',
+        self: selfId && c.Id.startsWith(selfId),
+        ports,
+      };
+    })
+    .filter((c) => !c.hidden);
+  return {
+    available: true,
+    control: DOCKER_CONTROL,
+    compose: composeEnabled(),
+    projectsDir: PROJECTS_DIR,
+    selfWorkdir: await getSelfWorkdir(),
+    version: version ? version.Version : '',
+    os: version ? `${version.Os}/${version.Arch}` : '',
+    running: list.filter((c) => c.state === 'running').length,
+    total: list.length,
+    containers: list,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Projetos docker compose                                             */
+/* ------------------------------------------------------------------ */
+const COMPOSE_NAMES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
+const COMPOSE_ACTIONS = {
+  up: ['up', '-d', '--remove-orphans'],
+  build: ['up', '-d', '--build', '--remove-orphans'],
+  restart: ['restart'],
+  stop: ['stop'],
+  down: ['down'],
+  pull: ['pull'],
+  logs: ['logs', '--tail', '300', '--no-color', '--timestamps'],
+};
+const composeEnabled = () => DOCKER_CONTROL && !!PROJECTS_DIR && fs.existsSync(PROJECTS_DIR);
+
+// Migração: descrição amigável do projeto
+if (!db.prepare('PRAGMA table_info(projects)').all().some((c) => c.name === 'description')) {
+  db.exec("ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+}
+// Nomes amigáveis dos containers. Chave: "<projeto compose>/<serviço>" ou "/<nome do container>"
+db.exec('CREATE TABLE IF NOT EXISTS service_names (key TEXT PRIMARY KEY, name TEXT NOT NULL)');
+q.serviceNames = db.prepare('SELECT key, name FROM service_names');
+q.setServiceName = db.prepare('INSERT INTO service_names (key, name) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name');
+q.delServiceName = db.prepare('DELETE FROM service_names WHERE key = ?');
+q.updProject = db.prepare('UPDATE projects SET name = ?, description = ? WHERE id = ?');
+
+q.projects = db.prepare('SELECT * FROM projects ORDER BY name COLLATE NOCASE');
+q.projectById = db.prepare('SELECT * FROM projects WHERE id = ?');
+q.projectByPath = db.prepare('SELECT * FROM projects WHERE path = ?');
+q.insProject = db.prepare('INSERT INTO projects (name, path, file, description) VALUES (?, ?, ?, ?)');
+q.delProject = db.prepare('DELETE FROM projects WHERE id = ?');
+
+let selfWorkdir = null;
+async function getSelfWorkdir() {
+  if (selfWorkdir !== null) return selfWorkdir;
+  try {
+    const info = await dockerRequest('GET', `/containers/${selfId}/json`);
+    selfWorkdir = info.Config.Labels['com.docker.compose.project.working_dir'] || '';
+  } catch { selfWorkdir = ''; }
+  return selfWorkdir;
+}
+
+function insideProjects(p) {
+  const abs = path.resolve(p);
+  return !!PROJECTS_DIR && (abs === PROJECTS_DIR || abs.startsWith(PROJECTS_DIR + '/')) ? abs : null;
+}
+
+// Aceita uma pasta ou o caminho de um arquivo compose; devolve { dir, file } validados.
+function resolveCompose(input, preferredFile) {
+  const abs = insideProjects(String(input || '').trim());
+  if (!abs) throw new Error(`O caminho precisa estar dentro de ${PROJECTS_DIR || '(PROJECTS_DIR não configurado)'}`);
+  let st;
+  try { st = fs.statSync(abs); } catch { throw new Error('Caminho não encontrado'); }
+  let dir = abs;
+  let file = preferredFile;
+  if (st.isFile()) { dir = path.dirname(abs); file = path.basename(abs); }
+  if (!file) file = COMPOSE_NAMES.find((n) => fs.existsSync(path.join(dir, n)));
+  if (!file) throw new Error('Nenhum docker-compose.yml / compose.yaml nessa pasta');
+  if (!/^[\w.-]+\.ya?ml$/i.test(file) || !fs.existsSync(path.join(dir, file))) throw new Error('Arquivo compose inválido');
+  return { dir, file };
+}
+
+function discoverCompose() {
+  const out = [];
+  if (!composeEnabled()) return out;
+  const walk = (dir, depth) => {
+    if (depth > 4 || out.length >= 300) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    const file = COMPOSE_NAMES.find((n) => entries.some((e) => e.isFile() && e.name === n));
+    if (file) out.push({ path: dir, file, name: path.basename(dir) });
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith('.') || ['node_modules', 'vendor', 'dist', 'build', 'target', '__pycache__'].includes(e.name)) continue;
+      walk(path.join(dir, e.name), depth + 1);
+    }
+  };
+  walk(PROJECTS_DIR, 0);
+  return out.sort((a, b) => a.path.localeCompare(b.path, 'pt-BR'));
+}
+
+const jobs = new Map();
+let jobSeq = 0;
+function startJob(dir, file, action, label) {
+  const id = String(++jobSeq);
+  const job = { id, label, action, dir, status: 'running', output: '', code: null, started: Date.now(), ended: null };
+  jobs.set(id, job);
+  if (jobs.size > 40) jobs.delete(jobs.keys().next().value);
+  const args = ['compose', '--ansi', 'never', '--project-directory', dir, '-f', path.join(dir, file), ...COMPOSE_ACTIONS[action]];
+  job.output = `$ docker ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}\n\n`;
+  const child = spawn('docker', args, { cwd: dir, env: { ...process.env, COMPOSE_STATUS_STDOUT: '1' } });
+  const append = (chunk) => {
+    job.output += chunk.toString().replace(/\r(?!\n)/g, '\n');
+    if (job.output.length > 300_000) job.output = '…\n' + job.output.slice(-250_000);
+  };
+  child.stdout.on('data', append);
+  child.stderr.on('data', append);
+  const timer = setTimeout(() => child.kill('SIGTERM'), 15 * 60_000);
+  child.on('error', (e) => { append(`\nFalha ao executar docker: ${e.message}\n`); });
+  child.on('close', (code) => {
+    clearTimeout(timer);
+    job.code = code;
+    job.status = code === 0 ? 'ok' : 'error';
+    job.ended = Date.now();
+    append(`\n${code === 0 ? '✓ concluído' : `✗ terminou com código ${code}`} em ${((job.ended - job.started) / 1000).toFixed(1)} s\n`);
+  });
+  return job;
+}
+
+/* ------------------------------------------------------------------ */
+/* Fontes de documentação (pastas/arquivos cadastrados com regras)     */
+/* ------------------------------------------------------------------ */
+// Extensões que o painel aceita listar e servir. As regras de cada fonte escolhem dentre estas.
+const DOC_ALLOWED = [
+  'md', 'markdown', 'txt', 'log', 'pdf', 'html', 'htm',
+  'json', 'yml', 'yaml', 'xml', 'csv',
+  'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp',
+  'mp4', 'webm', 'mov', 'mkv', 'mp3', 'wav', 'ogg', 'm4a',
+  'docx', 'xlsx', 'pptx', 'zip',
+];
+const SCAN_LIMIT = 20000;
+
+db.exec(`CREATE TABLE IF NOT EXISTS doc_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  path TEXT NOT NULL UNIQUE,
+  extensions TEXT NOT NULL DEFAULT 'md',
+  recursive INTEGER NOT NULL DEFAULT 1,
+  max_depth INTEGER NOT NULL DEFAULT 5,
+  exclude TEXT NOT NULL DEFAULT '',
+  sort TEXT NOT NULL DEFAULT 'recent',
+  show INTEGER NOT NULL DEFAULT 15,
+  position INTEGER NOT NULL DEFAULT 0
+)`);
+q.sources = db.prepare('SELECT * FROM doc_sources ORDER BY position, id');
+q.sourceById = db.prepare('SELECT * FROM doc_sources WHERE id = ?');
+q.insSource = db.prepare(`INSERT INTO doc_sources (name, path, extensions, recursive, max_depth, exclude, sort, show, position)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position),0)+1 FROM doc_sources))`);
+q.updSource = db.prepare('UPDATE doc_sources SET name=?, path=?, extensions=?, recursive=?, max_depth=?, exclude=?, sort=?, show=? WHERE id=?');
+q.delSource = db.prepare('DELETE FROM doc_sources WHERE id = ?');
+
+function insideDocsRoot(p) {
+  if (!DOCS_ROOT || typeof p !== 'string' || !p.startsWith('/')) return null;
+  const abs = path.resolve(p);
+  if (!(abs === DOCS_ROOT || abs.startsWith(DOCS_ROOT + '/'))) return null;
+  // Nunca entra em itens ocultos (.ssh, .git, .obsidian, .env …)
+  if (abs.slice(DOCS_ROOT.length).split('/').some((seg) => seg.startsWith('.'))) return null;
+  return abs;
+}
+
+const globToRegex = (g) => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\u0000/g, '.*') + '$', 'i');
+
+function normalizeRules(b) {
+  const exts = String(b.extensions ?? 'md').toLowerCase().split(/[\s,;]+/).map((e) => e.replace(/^\*?\./, '')).filter((e) => DOC_ALLOWED.includes(e));
+  return {
+    extensions: [...new Set(exts.length ? exts : ['md'])].join(', '),
+    recursive: b.recursive === false || b.recursive === 0 || b.recursive === '0' ? 0 : 1,
+    max_depth: Math.min(20, Math.max(0, Number.parseInt(b.max_depth ?? 5, 10) || 0)),
+    exclude: String(b.exclude ?? '').split(/[\n,]+/).map((x) => x.trim()).filter(Boolean).slice(0, 50).join(', '),
+    sort: b.sort === 'name' ? 'name' : 'recent',
+    show: Math.min(200, Math.max(3, Number.parseInt(b.show ?? 15, 10) || 15)),
+  };
+}
+
+function validSource(b) {
+  const abs = insideDocsRoot(String(b.path || '').trim().replace(/\/+$/, '') || '/');
+  if (!abs) throw new Error(`O caminho precisa estar dentro de ${DOCS_ROOT || '(DOCS_ROOT não configurado)'} e não pode ser oculto`);
+  if (!fs.existsSync(abs)) throw new Error('Caminho não encontrado');
+  return { name: str(b.name, 80) || path.basename(abs), path: abs, ...normalizeRules(b) };
+}
+
+function scanSource(src) {
+  const exts = new Set(src.extensions.split(/[\s,]+/).filter(Boolean));
+  const excludes = src.exclude.split(',').map((x) => x.trim()).filter(Boolean).map((pat) => ({ re: globToRegex(pat), full: pat.includes('/') }));
+  const excluded = (name, rel) => excludes.some((x) => x.re.test(x.full ? rel : name));
+  const out = [];
+  let truncated = false;
+  let st;
+  try { st = fs.statSync(src.path); } catch { return { files: [], error: 'Caminho não encontrado', truncated }; }
+  const push = (full, rel, name, dirRel) => {
+    let fst;
+    try { fst = fs.statSync(full); } catch { return; }
+    out.push({ path: full, rel, name, dir: dirRel, size: fst.size, mtime: fst.mtimeMs });
+  };
+  if (st.isFile()) {
+    push(src.path, path.basename(src.path), path.basename(src.path), '');
+    return { files: out, truncated };
+  }
+  const walk = (dir, rel, depth) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (out.length >= SCAN_LIMIT) { truncated = true; return; }
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (excluded(e.name, r)) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (src.recursive && depth < src.max_depth) walk(full, r, depth + 1);
+      } else if (e.isFile() && exts.has(path.extname(e.name).slice(1).toLowerCase())) {
+        push(full, r, e.name, rel);
+      }
+    }
+  };
+  walk(src.path, '', 0);
+  out.sort(src.sort === 'name' ? (a, b) => a.rel.localeCompare(b.rel, 'pt-BR') : (a, b) => b.mtime - a.mtime);
+  return { files: out, truncated };
+}
+
+const scanCache = new Map(); // id -> { at, key, result }
+function scanCached(src, fresh = false) {
+  const key = JSON.stringify(src);
+  const c = scanCache.get(src.id);
+  if (!fresh && c && c.key === key && Date.now() - c.at < 60_000) return c.result;
+  const result = scanSource(src);
+  scanCache.set(src.id, { at: Date.now(), key, result });
+  return result;
+}
+
+// Um arquivo só pode ser servido se estiver dentro de alguma fonte cadastrada.
+// As mesmas regras da listagem valem para abrir o arquivo (ignorados continuam inacessíveis).
+// Imagens são liberadas mesmo fora das extensões escolhidas, para aparecerem dentro dos .md.
+const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp']);
+function matchesRules(src, abs) {
+  if (abs === src.path) return true;
+  if (!abs.startsWith(src.path + '/')) return false;
+  const rel = abs.slice(src.path.length + 1);
+  const segs = rel.split('/');
+  if (segs.includes('node_modules')) return false;
+  if (!src.recursive && segs.length > 1) return false;
+  if (segs.length - 1 > src.max_depth) return false;
+  const ext = path.extname(abs).slice(1).toLowerCase();
+  const exts = new Set(src.extensions.split(/[\s,]+/).filter(Boolean));
+  if (!exts.has(ext) && !IMAGE_EXT.has(ext)) return false;
+  const excludes = src.exclude.split(',').map((x) => x.trim()).filter(Boolean).map((pat) => ({ re: globToRegex(pat), full: pat.includes('/') }));
+  for (let i = 0; i < segs.length; i++) {
+    const partial = segs.slice(0, i + 1).join('/');
+    if (excludes.some((x) => x.re.test(x.full ? partial : segs[i]))) return false;
+  }
+  return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Wiki (Docsify) — cada fonte de documentação vira uma wiki em /wiki/<id>/ */
+/* ------------------------------------------------------------------ */
+// Parênteses também codificados: nomes como "(parte 3)" não quebram o link Markdown
+const mdUrl = (rel) => '/' + rel.split('/').map((p) => encodeURIComponent(p).replace(/\(/g, '%28').replace(/\)/g, '%29')).join('/');
+const mdEsc = (t) => String(t).replace(/([\\[\]*_`<>])/g, '\\$1');
+const htmlEsc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const isMd = (name) => /\.md$/i.test(name);
+const fmtDate = (ms) => new Date(ms).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+
+function buildTree(files) {
+  const root = { dirs: new Map(), files: [] };
+  for (const f of files) {
+    const parts = f.rel.split('/');
+    parts.pop();
+    let node = root;
+    for (const part of parts) {
+      if (!node.dirs.has(part)) node.dirs.set(part, { dirs: new Map(), files: [] });
+      node = node.dirs.get(part);
+    }
+    node.files.push(f);
+  }
+  return root;
+}
+
+function treeNode(tree, relDir) {
+  let node = tree;
+  for (const part of relDir.split('/').filter(Boolean)) {
+    node = node.dirs.get(part);
+    if (!node) return null;
+  }
+  return node;
+}
+
+// .md abre direto; os demais formatos abrem numa página de visualização "<arquivo>.view.md"
+const fileLink = (f) => (isMd(f.name)
+  ? `[${mdEsc(f.name.replace(/\.md$/i, ''))}](${mdUrl(f.rel)})`
+  : `[${mdEsc(f.name)}](${mdUrl(f.rel + '.view.md')})`);
+const filesUrl = (abs) => '/files' + abs.split('/').map(encodeURIComponent).join('/');
+const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+
+const VIEW_KIND = {
+  png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', svg: 'image', webp: 'image',
+  mp4: 'video', webm: 'video', mov: 'video', mkv: 'video',
+  mp3: 'audio', wav: 'audio', ogg: 'audio', m4a: 'audio',
+  pdf: 'pdf', html: 'web', htm: 'web',
+  json: 'code', yml: 'code', yaml: 'code', xml: 'code', csv: 'code', txt: 'code', log: 'code', markdown: 'code',
+};
+const CODE_LANG = { json: 'json', yml: 'yaml', yaml: 'yaml', xml: 'xml', csv: 'csv', markdown: 'markdown' };
+
+function wikiViewer(src, abs) {
+  let st;
+  try { st = fs.statSync(abs); } catch { return null; }
+  const name = path.basename(abs);
+  const ext = path.extname(name).slice(1).toLowerCase();
+  const url = filesUrl(abs);
+  const relDir = path.dirname(path.relative(src.path, abs));
+  const out = [
+    `# ${mdEsc(name)}`,
+    '',
+    `<p class="file-meta">${htmlEsc(relDir === '.' ? '/' : relDir)} · ${fmtSize(st.size)} · ${fmtDate(st.mtimeMs)} · <a href="${url}" target="_blank" rel="noopener">abrir o arquivo</a></p>`,
+    '',
+  ];
+  const kind = VIEW_KIND[ext];
+  if (kind === 'image') out.push(`![${mdEsc(name)}](${url})`);
+  else if (kind === 'video') out.push(`<video class="file-video" controls preload="metadata" src="${url}"></video>`);
+  else if (kind === 'audio') out.push(`<audio class="file-audio" controls preload="metadata" src="${url}"></audio>`);
+  else if (kind === 'pdf') out.push(`<iframe class="file-frame" src="${url}" title="${htmlEsc(name)}"></iframe>`);
+  else if (kind === 'web') out.push(`<iframe class="file-frame" src="${url}" sandbox="allow-popups" title="${htmlEsc(name)}"></iframe>`);
+  else if (kind === 'code') {
+    if (st.size > 1024 * 1024) out.push('> Arquivo grande demais para mostrar aqui. Use "abrir o arquivo".');
+    else {
+      let text;
+      try { text = fs.readFileSync(abs, 'utf8'); } catch { return null; }
+      if (ext === 'json') { try { text = JSON.stringify(JSON.parse(text), null, 2); } catch { /* mostra como está */ } }
+      const longest = Math.max(2, ...(text.match(/`+/g) || []).map((m) => m.length));
+      const fence = '`'.repeat(longest + 1);
+      out.push(`${fence}${CODE_LANG[ext] || 'text'}`, text.replace(/\s+$/, ''), fence);
+    }
+  } else {
+    out.push(`> Este formato (.${htmlEsc(ext)}) não tem visualização no navegador.`, '', `<a class="file-download" href="${url}" download>Baixar ${htmlEsc(name)}</a>`);
+  }
+  return out.join('\n') + '\n';
+}
+
+function wikiSidebar(src) {
+  const tree = buildTree(scanCached(src).files);
+  const lines = [];
+  const walk = (node, depth) => {
+    const pad = '  '.repeat(depth);
+    for (const name of [...node.dirs.keys()].sort((a, b) => a.localeCompare(b, 'pt-BR'))) {
+      lines.push(`${pad}- ${mdEsc(name)}`);
+      walk(node.dirs.get(name), depth + 1);
+    }
+    for (const f of node.files) lines.push(`${pad}- ${fileLink(f)}`);
+  };
+  walk(tree, 0);
+  return lines.join('\n') + '\n';
+}
+
+// Converte sintaxe do Obsidian para Markdown que o Docsify entende
+function wikiTransform(text, src) {
+  const files = scanCached(src).files.filter((f) => isMd(f.name));
+  const byKey = new Map();
+  for (const f of files) {
+    const base = f.name.replace(/\.md$/i, '').toLowerCase();
+    if (!byKey.has(base)) byKey.set(base, f);
+    byKey.set(f.rel.replace(/\.md$/i, '').toLowerCase(), f);
+  }
+  return text
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '')
+    .replace(/!\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (m, target, opt) => {
+      const t = target.trim();
+      if (!/\.(png|jpe?g|gif|svg|webp)$/i.test(t)) return m;
+      return `![${t}](${encodeURI(t)}${/^\d+$/.test(opt || '') ? ` ':size=${opt}'` : ''})`;
+    })
+    .replace(/\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]+))?\]\]/g, (m, target, _hash, label) => {
+      const f = byKey.get(target.trim().toLowerCase());
+      const textLabel = label || target.trim();
+      return f ? `[${textLabel}](${mdUrl(f.rel)})` : `*${textLabel}*`;
+    });
+}
+
+function wikiIndexHtml(src) {
+  const config = {
+    name: src.name,
+    nameLink: '#/',
+    loadSidebar: true,
+    alias: { '/.*/_sidebar.md': '/_sidebar.md' },
+    relativePath: false,
+    auto2top: true,
+    maxLevel: 4,
+    subMaxLevel: 0, // títulos do documento ficam no índice "Nesta página" (wiki-plugin.js), não na árvore
+    executeScript: false,
+    themeColor: '#E25555',
+    notFoundPage: false,
+    ext: '.md',
+    search: {
+      paths: 'auto',
+      placeholder: 'Buscar nesta documentação…',
+      noData: 'Nada encontrado',
+      depth: 4,
+      namespace: `painel-src-${src.id}`,
+      maxAge: 3600000,
+    },
+  };
+  return `<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${htmlEsc(src.name)}</title>
+<link rel="stylesheet" id="themeLight" href="/vendor/docsify/themes/vue.css">
+<link rel="stylesheet" id="themeDark" href="/vendor/docsify/themes/dark.css" disabled>
+<link rel="stylesheet" href="/wiki-theme.css">
+<script>
+  // Segue o tema do painel (claro/escuro), inclusive a escolha manual salva nele
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem('painel.theme'); } catch (e) {}
+    var dark = t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    document.getElementById('themeLight').disabled = dark;
+    document.getElementById('themeDark').disabled = !dark;
+  })();
+</script>
+</head>
+<body>
+<div id="app">Carregando…</div>
+<script>
+  window.$docsify = ${JSON.stringify(config).replace(/</g, '\\u003c')};
+</script>
+<script src="/wiki-plugin.js"></script>
+<script>window.$docsify.plugins = [window.painelWikiPlugin];</script>
+<script src="/vendor/docsify/docsify.min.js"></script>
+<script src="/vendor/docsify/plugins/search.min.js"></script>
+<script src="/vendor/docsify/plugins/zoom-image.min.js"></script>
+</body>
+</html>`;
+}
+
+function sendText(res, status, body, type) {
+  res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+  res.end(body);
+}
+
+function handleWiki(req, res, url) {
+  const m = url.pathname.match(/^\/wiki\/(\d+)(\/.*)?$/);
+  if (!m) return send(res, 404, 'não encontrado');
+  const src = q.sourceById.get(Number(m[1]));
+  if (!src) return send(res, 404, 'fonte de documentação não encontrada');
+  if (!m[2]) { res.writeHead(302, { Location: `/wiki/${src.id}/` }); return res.end(); }
+  let rest;
+  try { rest = decodeURIComponent(m[2]).replace(/^\/+/, ''); } catch { return send(res, 400, 'caminho inválido'); }
+
+  if (rest === '' || rest === 'index.html') return sendText(res, 200, wikiIndexHtml(src), 'text/html; charset=utf-8');
+  if (rest === '_sidebar.md' || rest.endsWith('/_sidebar.md')) return sendText(res, 200, wikiSidebar(src), 'text/markdown; charset=utf-8');
+
+  const abs = path.resolve(src.path, rest);
+  if (!(abs === src.path || abs.startsWith(src.path + '/')) || !insideDocsRoot(abs)) return send(res, 403, 'fora da fonte');
+
+  // Visualização de arquivos que não são .md (vídeo, PDF, JSON, imagem…)
+  if (/\.view\.md$/i.test(rest)) {
+    const base = abs.replace(/\.view\.md$/i, '');
+    if (isMd(base) || !matchesRules(src, base)) return send(res, 404, 'não encontrado');
+    const page = wikiViewer(src, base);
+    return page ? sendText(res, 200, page, 'text/markdown; charset=utf-8') : send(res, 404, 'não encontrado');
+  }
+  // Sem página inicial gerada: usa o README.md real da pasta, se houver; senão só um aviso discreto
+  if (rest.toLowerCase() === 'readme.md' && !(fs.existsSync(abs) && matchesRules(src, abs))) {
+    return sendText(res, 200, '<p class="wiki-hint">Escolha um documento na lateral.</p>\n', 'text/markdown; charset=utf-8');
+  }
+  if (!matchesRules(src, abs)) return send(res, 404, 'não encontrado');
+  if (isMd(abs)) {
+    let text;
+    try { text = fs.readFileSync(abs, 'utf8'); } catch { return send(res, 404, 'não encontrado'); }
+    return sendText(res, 200, wikiTransform(text, src), 'text/markdown; charset=utf-8');
+  }
+  return serveFile(res, '/', abs, 'no-cache', true);
+}
+
+function fileAllowed(abs) {
+  if (!insideDocsRoot(abs)) return false;
+  if (!DOC_ALLOWED.includes(path.extname(abs).slice(1).toLowerCase())) return false;
+  return q.sources.all().some((src) => matchesRules(src, abs));
+}
+
+/* ------------------------------------------------------------------ */
+/* Verificação de disponibilidade dos links                            */
+/* ------------------------------------------------------------------ */
+const healthCache = new Map(); // url -> { ok, code, ms, at }
+async function checkUrl(url) {
+  const cached = healthCache.get(url);
+  if (cached && Date.now() - cached.at < 60_000) return cached;
+  const started = Date.now();
+  let result;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch(url, { method: 'GET', redirect: 'follow', signal: ctrl.signal, headers: { 'User-Agent': 'vinco/1.0' } });
+    clearTimeout(t);
+    res.body?.cancel?.().catch(() => {});
+    result = { ok: res.status < 500, code: res.status, ms: Date.now() - started };
+  } catch (e) {
+    result = { ok: false, code: 0, ms: Date.now() - started, error: e.name === 'AbortError' ? 'timeout' : 'offline' };
+  }
+  result.at = Date.now();
+  healthCache.set(url, result);
+  return result;
+}
+
+/* ------------------------------------------------------------------ */
+/* HTTP                                                                */
+/* ------------------------------------------------------------------ */
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+  '.ico': 'image/x-icon', '.map': 'application/json', '.gif': 'image/gif', '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/plain; charset=utf-8', '.markdown': 'text/plain; charset=utf-8',
+  '.yml': 'text/plain; charset=utf-8', '.yaml': 'text/plain; charset=utf-8',
+  '.csv': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json',
+  '.log': 'text/plain; charset=utf-8', '.xml': 'text/plain; charset=utf-8',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.zip': 'application/zip',
+};
+
+function send(res, status, body, headers = {}) {
+  const isObj = typeof body === 'object' && !Buffer.isBuffer(body);
+  const payload = isObj ? JSON.stringify(body) : body;
+  res.writeHead(status, {
+    'Content-Type': isObj ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...headers,
+  });
+  res.end(payload);
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (c) => {
+      body += c;
+      if (body.length > 1e6) { req.destroy(); reject(new Error('payload grande demais')); }
+    });
+    req.on('end', () => {
+      try { resolve(body ? JSON.parse(body) : {}); } catch { reject(new Error('JSON inválido')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+function serveFile(res, root, relPath, cache = 'no-cache', sandbox = false) {
+  const target = path.resolve(root, '.' + path.posix.normalize('/' + relPath));
+  if (!target.startsWith(path.resolve(root))) return send(res, 403, 'proibido');
+  fs.stat(target, (err, st) => {
+    if (err || !st.isFile()) return send(res, 404, 'não encontrado');
+    const headers = {
+      'Content-Type': MIME[path.extname(target).toLowerCase()] || 'application/octet-stream',
+      'Cache-Control': cache,
+      'Accept-Ranges': 'bytes',
+      'X-Content-Type-Options': 'nosniff',
+      // Arquivos do usuário em HTML/SVG rodam isolados, sem acesso à API do painel
+      ...(sandbox && /\.(html?|svg)$/i.test(target) ? { 'Content-Security-Policy': 'sandbox allow-popups' } : {}),
+    };
+    // Pedido parcial (o player de vídeo/áudio usa para avançar e voltar)
+    const range = /^bytes=(\d*)-(\d*)$/.exec(res.req?.headers.range || '');
+    if (range && st.size > 0) {
+      let start = range[1] === '' ? st.size - Number(range[2]) : Number(range[1]);
+      let end = range[1] !== '' && range[2] !== '' ? Number(range[2]) : st.size - 1;
+      start = Math.max(0, start);
+      end = Math.min(end, st.size - 1);
+      if (start > end) {
+        res.writeHead(416, { 'Content-Range': `bytes */${st.size}` });
+        return res.end();
+      }
+      res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
+      return fs.createReadStream(target, { start, end }).pipe(res);
+    }
+    res.writeHead(200, { ...headers, 'Content-Length': st.size });
+    fs.createReadStream(target).pipe(res);
+  });
+}
+
+const str = (v, max = 500) => String(v ?? '').trim().slice(0, max);
+const LINK_TYPES = new Set(['url', 'doc', 'docker', 'file']);
+
+function validLink(b) {
+  const name = str(b.name, 120);
+  const url = str(b.url, 2000);
+  const category_id = Number(b.category_id);
+  if (!name || !url || !category_id) throw new Error('Nome, URL e categoria são obrigatórios');
+  if (/^\s*javascript:/i.test(url)) throw new Error('URL inválida');
+  if (!q.catById.get(category_id)) throw new Error('Categoria não existe');
+  return {
+    category_id, name, url,
+    type: LINK_TYPES.has(b.type) ? b.type : 'url',
+    description: str(b.description, 300),
+    pinned: b.pinned ? 1 : 0,
+  };
+}
+
+function validCat(b) {
+  const name = str(b.name, 60);
+  if (!name) throw new Error('Nome é obrigatório');
+  return { name, icon: str(b.icon, 30) || 'folder', color: str(b.color, 20) || 'coral' };
+}
+
+async function api(req, res, url) {
+  const p = url.pathname;
+  const m = req.method;
+  let mm;
+
+  if (p === '/api/state' && m === 'GET') {
+    return send(res, 200, {
+      categories: q.categories.all(),
+      links: q.links.all(),
+      host: HOST_LABEL,
+      docsRoot: DOCS_ROOT,
+    });
+  }
+
+  if (p === '/api/categories' && m === 'POST') {
+    const c = validCat(await readJson(req));
+    const id = q.insCat.run(c.name, c.icon, c.color).lastInsertRowid;
+    return send(res, 201, q.catById.get(id));
+  }
+  if (p === '/api/categories/order' && m === 'PUT') {
+    const { ids } = await readJson(req);
+    db.exec('BEGIN');
+    (ids || []).forEach((id, i) => q.posCat.run(i, Number(id)));
+    db.exec('COMMIT');
+    return send(res, 200, { ok: true });
+  }
+  if ((mm = p.match(/^\/api\/categories\/(\d+)$/))) {
+    const id = Number(mm[1]);
+    if (m === 'PUT') {
+      const c = validCat(await readJson(req));
+      q.updCat.run(c.name, c.icon, c.color, id);
+      return send(res, 200, q.catById.get(id));
+    }
+    if (m === 'DELETE') { q.delCat.run(id); return send(res, 200, { ok: true }); }
+  }
+
+  if (p === '/api/links' && m === 'POST') {
+    const l = validLink(await readJson(req));
+    const id = q.insLink.run(l.category_id, l.name, l.url, l.type, l.description, l.pinned, l.category_id).lastInsertRowid;
+    return send(res, 201, q.linkById.get(id));
+  }
+  if (p === '/api/links/order' && m === 'PUT') {
+    const { ids } = await readJson(req);
+    db.exec('BEGIN');
+    (ids || []).forEach((id, i) => q.posLink.run(i, Number(id)));
+    db.exec('COMMIT');
+    return send(res, 200, { ok: true });
+  }
+  if ((mm = p.match(/^\/api\/links\/(\d+)$/))) {
+    const id = Number(mm[1]);
+    if (m === 'PUT') {
+      const l = validLink(await readJson(req));
+      q.updLink.run(l.category_id, l.name, l.url, l.type, l.description, l.pinned, id);
+      return send(res, 200, q.linkById.get(id));
+    }
+    if (m === 'PATCH') {
+      const b = await readJson(req);
+      if ('pinned' in b) db.prepare('UPDATE links SET pinned = ? WHERE id = ?').run(b.pinned ? 1 : 0, id);
+      return send(res, 200, q.linkById.get(id));
+    }
+    if (m === 'DELETE') { q.delLink.run(id); return send(res, 200, { ok: true }); }
+  }
+
+  if (p === '/api/docker' && m === 'GET') {
+    try { return send(res, 200, await dockerOverview()); }
+    catch (e) { return send(res, 200, { available: false, error: e.message, containers: [] }); }
+  }
+  if ((mm = p.match(/^\/api\/docker\/([a-f0-9]{12,64})\/(start|stop|restart)$/)) && m === 'POST') {
+    if (!DOCKER_CONTROL) return send(res, 403, { error: 'Controle de containers desativado (DOCKER_CONTROL=false)' });
+    const list = await dockerRequest('GET', '/containers/json?all=1');
+    const target = list.find((c) => c.Id.startsWith(mm[1]));
+    if (!target) return send(res, 404, { error: 'Container não encontrado' });
+    if (selfId && target.Id.startsWith(selfId)) return send(res, 400, { error: 'O painel não pode controlar a si mesmo' });
+    await dockerRequest('POST', `/containers/${target.Id}/${mm[2]}`, 30000);
+    return send(res, 200, { ok: true });
+  }
+
+  if (p === '/api/projects' && m === 'GET') {
+    return send(res, 200, { enabled: composeEnabled(), root: PROJECTS_DIR, projects: q.projects.all() });
+  }
+  if (p === '/api/projects/discover' && m === 'GET') {
+    const registered = new Set(q.projects.all().map((x) => x.path));
+    const self = await getSelfWorkdir();
+    return send(res, 200, { root: PROJECTS_DIR, items: discoverCompose().map((d) => ({ ...d, registered: registered.has(d.path), self: d.path === self })) });
+  }
+  if (p === '/api/projects' && m === 'POST') {
+    if (!composeEnabled()) return send(res, 403, { error: 'Projetos compose desativados (configure PROJECTS_DIR e DOCKER_CONTROL)' });
+    const b = await readJson(req);
+    const { dir, file } = resolveCompose(b.path, b.file);
+    if (q.projectByPath.get(dir)) return send(res, 409, { error: 'Esse projeto já está cadastrado' });
+    const name = str(b.name, 80) || path.basename(dir);
+    const id = q.insProject.run(name, dir, file, str(b.description, 200)).lastInsertRowid;
+    return send(res, 201, q.projectById.get(id));
+  }
+  if ((mm = p.match(/^\/api\/projects\/(\d+)$/)) && m === 'PUT') {
+    const b = await readJson(req);
+    const name = str(b.name, 80);
+    if (!name) throw new Error('Dê um nome ao projeto');
+    q.updProject.run(name, str(b.description, 200), Number(mm[1]));
+    return send(res, 200, q.projectById.get(Number(mm[1])));
+  }
+  // Nomes amigáveis dos containers (nome vazio = volta ao original)
+  if (p === '/api/service-names' && m === 'PUT') {
+    const { items } = await readJson(req);
+    db.exec('BEGIN');
+    for (const it of (items || []).slice(0, 200)) {
+      const key = str(it.key, 300);
+      const name = str(it.name, 80);
+      if (!key) continue;
+      if (name) q.setServiceName.run(key, name); else q.delServiceName.run(key);
+    }
+    db.exec('COMMIT');
+    return send(res, 200, { ok: true });
+  }
+  if ((mm = p.match(/^\/api\/projects\/(\d+)$/)) && m === 'DELETE') {
+    q.delProject.run(Number(mm[1]));
+    return send(res, 200, { ok: true });
+  }
+  // Executa uma ação do compose numa pasta (cadastrada ou detectada pelos labels dos containers)
+  if (p === '/api/compose/run' && m === 'POST') {
+    if (!composeEnabled()) return send(res, 403, { error: 'Projetos compose desativados (configure PROJECTS_DIR e DOCKER_CONTROL)' });
+    const b = await readJson(req);
+    if (!COMPOSE_ACTIONS[b.action]) return send(res, 400, { error: 'Ação inválida' });
+    const reg = q.projectByPath.get(path.resolve(String(b.path || '')));
+    const { dir, file } = resolveCompose(b.path, reg?.file || b.file);
+    if (dir === (await getSelfWorkdir()) && b.action !== 'logs') return send(res, 400, { error: 'O painel não pode controlar o próprio projeto' });
+    const running = [...jobs.values()].find((j) => j.dir === dir && j.status === 'running' && j.action !== 'logs');
+    if (running && b.action !== 'logs') return send(res, 409, { error: 'Já existe uma ação rodando nesse projeto', job: running.id });
+    const job = startJob(dir, file, b.action, reg?.name || path.basename(dir));
+    return send(res, 202, { job: job.id });
+  }
+  if ((mm = p.match(/^\/api\/jobs\/(\d+)$/)) && m === 'GET') {
+    const job = jobs.get(mm[1]);
+    if (!job) return send(res, 404, { error: 'Tarefa não encontrada' });
+    return send(res, 200, job);
+  }
+
+  if (p === '/api/docsources' && m === 'GET') {
+    return send(res, 200, { root: DOCS_ROOT, allowed: DOC_ALLOWED, sources: q.sources.all() });
+  }
+  if (p === '/api/docsources/files' && m === 'GET') {
+    const fresh = url.searchParams.has('fresh');
+    const result = {};
+    for (const src of q.sources.all()) result[src.id] = scanCached(src, fresh);
+    return send(res, 200, result);
+  }
+  if (p === '/api/docsources/preview' && m === 'POST') {
+    const src = { id: 0, ...validSource(await readJson(req)) };
+    const r = scanSource(src);
+    return send(res, 200, { count: r.files.length, truncated: r.truncated, sample: r.files.slice(0, 12).map((f) => f.rel) });
+  }
+  if (p === '/api/docsources' && m === 'POST') {
+    const v = validSource(await readJson(req));
+    if (db.prepare('SELECT 1 FROM doc_sources WHERE path = ?').get(v.path)) return send(res, 409, { error: 'Esse caminho já está cadastrado' });
+    const id = q.insSource.run(v.name, v.path, v.extensions, v.recursive, v.max_depth, v.exclude, v.sort, v.show).lastInsertRowid;
+    return send(res, 201, q.sourceById.get(id));
+  }
+  if ((mm = p.match(/^\/api\/docsources\/(\d+)$/))) {
+    const id = Number(mm[1]);
+    if (m === 'PUT') {
+      const v = validSource(await readJson(req));
+      q.updSource.run(v.name, v.path, v.extensions, v.recursive, v.max_depth, v.exclude, v.sort, v.show, id);
+      scanCache.delete(id);
+      return send(res, 200, q.sourceById.get(id));
+    }
+    if (m === 'DELETE') { q.delSource.run(id); scanCache.delete(id); return send(res, 200, { ok: true }); }
+  }
+  // Navegador de pastas (só dentro de DOCS_ROOT, sem itens ocultos)
+  if (p === '/api/fs/dirs' && m === 'GET') {
+    const abs = insideDocsRoot(url.searchParams.get('path') || DOCS_ROOT);
+    if (!abs) return send(res, 400, { error: `Fora de ${DOCS_ROOT}` });
+    let entries;
+    try { entries = fs.readdirSync(abs, { withFileTypes: true }); } catch { return send(res, 404, { error: 'Pasta não encontrada' }); }
+    const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => ({ name: e.name, path: path.join(abs, e.name) }))
+      .sort((x, y) => x.name.localeCompare(y.name, 'pt-BR'));
+    const files = entries.filter((e) => e.isFile() && !e.name.startsWith('.') && DOC_ALLOWED.includes(path.extname(e.name).slice(1).toLowerCase())).length;
+    return send(res, 200, { root: DOCS_ROOT, path: abs, parent: abs === DOCS_ROOT ? null : path.dirname(abs), dirs, files });
+  }
+
+  // Checa só as URLs cadastradas (evita usar o servidor como proxy arbitrário)
+  if (p === '/api/health' && m === 'GET') {
+    const unique = [...new Set(q.links.all().map((l) => l.url).filter((u) => /^https?:\/\//i.test(u)))].slice(0, 150);
+    const results = await Promise.all(unique.map(async (u) => [u, await checkUrl(u)]));
+    return send(res, 200, Object.fromEntries(results));
+  }
+
+  return send(res, 404, { error: 'rota não encontrada' });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  try {
+    if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+    if (url.pathname.startsWith('/files/')) {
+      const abs = path.resolve(decodeURIComponent(url.pathname.slice(6)));
+      if (!fileAllowed(abs)) return send(res, 403, 'arquivo fora das fontes cadastradas');
+      return serveFile(res, '/', abs, 'no-cache', true);
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'método não permitido');
+    if (url.pathname.startsWith('/wiki/')) return handleWiki(req, res, url);
+    if (url.pathname.startsWith('/vendor/')) return serveFile(res, VENDOR_DIR, decodeURIComponent(url.pathname.slice(8)), 'public, max-age=86400');
+    const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
+    return serveFile(res, PUBLIC_DIR, rel);
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* sem transação aberta */ }
+    return send(res, 400, { error: e.message });
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`Vinco em http://0.0.0.0:${PORT}  (docker control: ${DOCKER_CONTROL ? 'on' : 'off'})`);
+});
+
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { server.close(); db.close(); process.exit(0); });

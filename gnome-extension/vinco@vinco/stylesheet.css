@@ -1,0 +1,13 @@
+/* Vinco — tema "Origami": cantos retos e coral como destaque */
+.painel-menu { max-height: 680px; min-width: 360px; }
+.painel-badge { font-weight: bold; font-size: 0.8em; margin-left: 4px; color: #FF6B6B; }
+.painel-badge-off { color: #9a9a9a; }
+.painel-search { margin: 2px 0; padding: 7px 10px; border-radius: 0; min-width: 320px; }
+.painel-dot { width: 8px; height: 8px; margin: 0 6px 0 2px; background-color: #8a8a8a; }
+.painel-dot-ok { background-color: #4FB37A; }
+.painel-dot-warn { background-color: #F0C987; }
+.painel-dot-err { background-color: #FF6B6B; }
+.painel-dot-idle { background-color: transparent; border: 1px solid #8a8a8a; }
+.painel-sub { color: #9a9a9a; font-family: monospace; font-size: 0.82em; margin-left: 14px; }
+.painel-action-label { color: #FF8A8A; font-weight: bold; }
+.painel-empty { color: #9a9a9a; font-style: italic; }

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Vinco
+GenericName=Painel de serviços
+Comment=Links, projetos Docker e documentação em uma janela própria
+Exec=gjs -m @APP_PATH@ %u
+Icon=io.github.vinco.Vinco
+Terminal=false
+Categories=Utility;Development;
+Keywords=vinco;painel;serviços;docker;links;wiki;documentação;
+StartupNotify=true
+StartupWMClass=io.github.vinco.Vinco
+SingleMainWindow=true

@@ -1,0 +1,1651 @@
+'use strict';
+/* Vinco — JavaScript puro, sem bibliotecas. */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
+
+const COLORS = {
+  coral: '#FF6B6B', sky: '#87CEEB', sage: '#A8D5BA', crease: '#F0C987', steel: '#4A4A4A', fold: '#B0B0B0',
+};
+const CAT_ICONS = ['folder', 'users', 'video', 'book', 'box', 'code', 'briefcase', 'calendar', 'mail', 'chat',
+  'chart', 'wallet', 'shield', 'cloud', 'database', 'terminal', 'globe', 'server', 'star', 'link'];
+const TYPE_LABEL = { url: 'web', doc: 'docs', docker: 'docker', file: 'arquivo' };
+const TEXT_EXT = /\.(md|markdown|txt)$/i;
+const fileHref = (abs) => '/files' + encPath(abs.startsWith('/') ? abs : '/' + abs);
+const MD_EXT = /\.(md|markdown)$/i;
+
+const state = {
+  categories: [],
+  links: [],
+  docker: null,
+  docs: [],          // todos os arquivos de todas as fontes (lista plana)
+  sources: [],
+  sourceFiles: {},
+  sourceFilter: {},
+  sourceExpanded: {},
+  docsRoot: '',
+  docAllowed: [],
+  projects: [],
+  health: {},
+  filter: 'all',
+  host: '',
+};
+
+/* ------------------------------------------------------------------ */
+/* Utilidades                                                          */
+/* ------------------------------------------------------------------ */
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    method: opts.method || 'GET',
+    headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Erro ${res.status}`);
+  return data;
+}
+
+function toast(msg, kind = 'ok') {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.innerHTML = `${icon(kind === 'err' ? 'alert' : 'check')}<span>${esc(msg)}</span>`;
+  $('#toasts').appendChild(el);
+  setTimeout(() => { el.style.transition = 'opacity 200ms'; el.style.opacity = '0'; }, 2600);
+  setTimeout(() => el.remove(), 2900);
+}
+
+const thisHost = () => `${location.protocol}//${location.hostname}`;
+
+function resolveUrl(link) {
+  const u = link.url.trim();
+  if (link.type === 'file') return fileHref(u);
+  if (/^:\d+/.test(u)) return thisHost() + u;
+  return u;
+}
+
+function hostOf(url) {
+  if (/^:\d+/.test(url)) return `${location.hostname}${url}`;
+  try {
+    const u = new URL(url);
+    if (u.protocol.startsWith('http')) return u.host + (u.pathname !== '/' ? u.pathname : '');
+    return `${u.protocol}//${u.host}${u.pathname}`.replace(/\/$/, '');
+  } catch { return url; }
+}
+
+function initials(name) {
+  const words = name.replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean);
+  if (!words.length) return '?';
+  if (words.length === 1) return words[0].slice(0, 2).replace(/^./, (c) => c.toUpperCase());
+  return (words[0][0] + words[1][0]).toUpperCase();
+}
+
+function tileStyle(color) {
+  const bg = COLORS[color] || COLORS.coral;
+  const fg = color === 'steel' ? '#FAFAFA' : '#1A1A1A';
+  return `background:${bg};color:${fg}`;
+}
+
+// Nome legível a partir de nomes técnicos: "minha-loja-api" -> "Minha Loja Api"
+const prettify = (v) => String(v || '').replace(/[-_.]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/(^|\s)(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
+const containerLabel = (c) => c.alias || (c.project && c.service ? prettify(c.service) : c.name);
+const catOf = (id) => state.categories.find((c) => c.id === id);
+const isExternal = (href) => /^https?:\/\//i.test(href);
+const linkAttrs = (href) => (isExternal(href) ? `href="${esc(href)}" target="_blank" rel="noopener"` : `href="${esc(href)}"`);
+
+function linkHealth(link) {
+  const url = link.url.trim();
+  const portMatch = url.match(/^:(\d+)/);
+  if (portMatch && state.docker?.available) {
+    const port = Number(portMatch[1]);
+    const c = state.docker.containers.find((x) => x.ports.some((p) => p.public === port));
+    if (!c) return { cls: 'idle', title: 'Nenhum container nesta porta' };
+    return c.state === 'running' ? { cls: c.health === 'unhealthy' ? 'err' : 'ok', title: `${c.name}: ${c.status}` } : { cls: 'err', title: `${c.name}: parado` };
+  }
+  const h = state.health[url];
+  if (!isExternal(url)) return null;
+  if (!h) return { cls: 'idle', title: 'Verificando…' };
+  if (h.ok) return { cls: h.ms > 2500 ? 'warn' : 'ok', title: `HTTP ${h.code} · ${h.ms} ms` };
+  return { cls: 'err', title: h.code ? `HTTP ${h.code}` : `Sem resposta (${h.error || 'offline'})` };
+}
+
+function copy(text) {
+  const done = () => toast('Endereço copiado');
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+  fallbackCopy(text, done);
+}
+function fallbackCopy(text, done) {
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); done(); } catch { toast('Não foi possível copiar', 'err'); }
+  ta.remove();
+}
+
+/* ------------------------------------------------------------------ */
+/* Carregamento de dados                                               */
+/* ------------------------------------------------------------------ */
+async function loadState() {
+  const s = await api('/api/state');
+  state.categories = s.categories;
+  state.links = s.links;
+  state.host = s.host;
+}
+async function loadDocker() {
+  try {
+    state.docker = await api('/api/docker');
+    $('#statLive').classList.toggle('off', !state.docker.available);
+  } catch {
+    state.docker = { available: false, error: 'Servidor indisponível', containers: [] };
+    $('#statLive').classList.add('off');
+  }
+}
+async function loadProjects() {
+  try { state.projects = (await api('/api/projects')).projects; } catch { state.projects = []; }
+}
+async function loadDocs(fresh = false) {
+  try {
+    const [meta, files] = await Promise.all([api('/api/docsources'), api(`/api/docsources/files${fresh ? '?fresh=1' : ''}`)]);
+    state.sources = meta.sources;
+    state.docsRoot = meta.root;
+    state.docAllowed = meta.allowed;
+    state.sourceFiles = files;
+    state.docs = meta.sources.flatMap((src) => (files[src.id]?.files || []).map((f) => ({ ...f, src })));
+  } catch { state.docs = []; }
+}
+async function loadHealth() {
+  try { state.health = await api('/api/health'); render(false); } catch { /* sem rede */ }
+}
+
+/* ------------------------------------------------------------------ */
+/* Renderização                                                        */
+/* ------------------------------------------------------------------ */
+let lastSignature = '';
+
+function render(animate = true) {
+  renderNav();
+  renderStats();
+  renderChips();
+  const isDocs = state.filter === 'docs';
+  $('#wiki').hidden = !isDocs;
+  $('#board').hidden = isDocs;
+  $('#favorites').hidden = isDocs;
+  if (isDocs) {
+    wikiRender();
+    lastSignature = '';
+    return;
+  }
+  const sig = JSON.stringify([state.filter, state.categories, state.links, state.docker, state.sources, state.docs.length, state.docs[0]?.mtime, state.health, state.projects, [...runningJobs.keys()]]);
+  if (!animate && sig === lastSignature) return;
+  lastSignature = sig;
+  const board = $('#board');
+  board.classList.toggle('settled', !animate);
+  renderFavorites(animate);
+  const cards = [];
+  const f = state.filter;
+  if (f === 'all') {
+    state.categories.forEach((c) => cards.push(categoryCard(c)));
+    const strip = dockerStrip();
+    if (strip) cards.push({ full: true, html: strip });
+  } else if (f === 'fav') {
+    if (!state.links.some((l) => l.pinned)) cards.push(emptyCard('star', 'Nenhum favorito ainda', 'Use o menu de qualquer link para fixá-lo aqui.'));
+  } else if (f === 'docker') {
+    cards.push(...dockerCards());
+  } else if (f.startsWith('cat:')) {
+    const c = catOf(Number(f.slice(4)));
+    if (c) cards.push({ full: true, html: categoryTiles(c) }); else state.filter = 'all';
+  }
+  board.innerHTML = cards.map((item, i) => {
+    const full = typeof item === 'object';
+    return `<div class="card-wrap${full ? ' full' : ''}" style="animation-delay:${animate ? i * 80 : 0}ms${animate ? '' : ';animation:none;opacity:1'}">${full ? item.html : item}</div>`;
+  }).join('');
+}
+
+function renderNav() {
+  const f = state.filter;
+  const count = (id) => state.links.filter((l) => l.category_id === id).length;
+  const running = state.docker?.running ?? 0;
+  const item = (filter, ico, label, extra = '') =>
+    `<button type="button" class="side-item${f === filter ? ' active' : ''}" data-filter="${filter}">${ico}${esc(label)}${extra}</button>`;
+  $('#sideNav').innerHTML = [
+    item('all', icon('grid'), 'Painel'),
+    item('fav', icon('star'), 'Favoritos', `<span class="count">${state.links.filter((l) => l.pinned).length}</span>`),
+    '<div class="side-label">Categorias</div>',
+    ...state.categories.map((c) => item(`cat:${c.id}`, `<span class="swatch" style="background:${COLORS[c.color] || COLORS.coral}"></span>`, c.name, `<span class="count">${count(c.id)}</span>`)),
+    '<div class="side-label">Sistema</div>',
+    item('docker', icon('box'), 'Docker', `<span class="count">${running}</span>`),
+    item('docs', icon('book'), 'Documentação', `<span class="count">${state.docs.length}</span>`),
+  ].join('');
+  $$('.bottom-nav [data-filter]').forEach((b) => b.classList.toggle('active', b.dataset.filter === f));
+}
+
+function renderChips() {
+  const f = state.filter;
+  const chip = (filter, label) => `<button type="button" class="chip${f === filter ? ' active' : ''}" data-filter="${filter}" role="tab" aria-selected="${f === filter}">${esc(label)}</button>`;
+  $('#chips').innerHTML = [chip('all', 'Tudo'), chip('fav', 'Favoritos'), ...state.categories.map((c) => chip(`cat:${c.id}`, c.name)), chip('docker', 'Docker'), chip('docs', 'Docs')].join('');
+  const titles = { all: 'Serviços', fav: 'Favoritos', docker: 'Docker', docs: 'Documentação' };
+  $('#pageTitle').textContent = titles[f] || catOf(Number(f.slice(4)))?.name || 'Serviços';
+}
+
+function renderStats() {
+  $('#statHost').textContent = state.host || location.hostname;
+  $('#statDocker').textContent = state.docker?.version || (state.docker?.available === false ? 'off' : '—');
+  $('#statRunning').textContent = state.docker?.running ?? 0;
+  $('#statTotal').textContent = state.docker?.total ?? 0;
+  $('#statLinks').textContent = state.links.length;
+}
+
+function renderFavorites(animate) {
+  const show = state.filter === 'all' || state.filter === 'fav';
+  const favs = show ? state.links.filter((l) => l.pinned) : [];
+  const tiles = favs.map((l, i) => {
+    const c = catOf(l.category_id);
+    const href = resolveUrl(l);
+    const h = linkHealth(l);
+    return `<a class="fav" ${linkAttrs(href)} data-link="${l.id}" style="--cat:${COLORS[c?.color] || COLORS.coral};animation-delay:${animate ? i * 50 : 0}ms${animate ? '' : ';animation:none;opacity:1'}">
+      <span class="mono-tile" style="${tileStyle(c?.color)}">${esc(initials(l.name))}</span>
+      <div><div class="fav-name">${esc(l.name)}</div><div class="fav-host">${esc(c?.name || '')} · ${esc(hostOf(l.url))}</div></div>
+      ${h ? `<span class="dot ${h.cls}" title="${esc(h.title)}"></span>` : ''}
+    </a>`;
+  }).join('');
+  $('#favorites').innerHTML = favs.length ? `<div class="section-label fav-label">${icon('star')}Favoritos <span class="section-count mono">${favs.length}</span></div>${tiles}` : '';
+}
+
+function emptyCard(ico, title, text, action = '') {
+  return `<div class="card"><div class="card-empty">${icon(ico)}<strong>${esc(title)}</strong><br>${esc(text)}${action}</div></div>`;
+}
+
+function linkRow(l, color) {
+  const href = resolveUrl(l);
+  const h = linkHealth(l);
+  return `<li class="row" data-link="${l.id}">
+    <a class="row-main" ${linkAttrs(href)} data-link="${l.id}">
+      <span class="mono-tile" style="${tileStyle(color)}">${esc(initials(l.name))}</span>
+      <span class="row-text">
+        <span class="row-name"><span>${esc(l.name)}</span>${l.pinned ? icon('star', 'pin') : ''}</span>
+        <span class="row-sub">${esc(l.description || hostOf(l.url))}</span>
+      </span>
+    </a>
+    ${l.type !== 'url' ? `<span class="tag ${l.type}">${TYPE_LABEL[l.type]}</span>` : ''}
+    ${h ? `<span class="dot ${h.cls}" title="${esc(h.title)}"></span>` : ''}
+    <button type="button" class="icon-btn more" data-menu="link" data-id="${l.id}" aria-label="Ações de ${esc(l.name)}" aria-haspopup="menu">${icon('more')}</button>
+  </li>`;
+}
+
+// Categoria aberta: links como blocos soltos (no estilo dos favoritos)
+function linkTile(l, color) {
+  const href = resolveUrl(l);
+  const h = linkHealth(l);
+  return `<div class="ltile" style="--cat:${COLORS[color] || COLORS.coral}">
+    <a class="ltile-main" ${linkAttrs(href)} data-link="${l.id}">
+      <span class="mono-tile big" style="${tileStyle(color)}">${esc(initials(l.name))}</span>
+      <span class="ltile-text">
+        <span class="ltile-name"><span>${esc(l.name)}</span>${l.pinned ? icon('star', 'pin') : ''}</span>
+        ${l.description ? `<span class="ltile-sub">${esc(l.description)}</span>` : ''}
+        <span class="ltile-host mono">${esc(hostOf(l.url))}</span>
+      </span>
+    </a>
+    ${h ? `<span class="dot ${h.cls}" title="${esc(h.title)}"></span>` : ''}
+    <button type="button" class="icon-btn more" data-menu="link" data-id="${l.id}" aria-label="Ações de ${esc(l.name)}" aria-haspopup="menu">${icon('more')}</button>
+  </div>`;
+}
+
+function categoryTiles(c) {
+  const links = state.links.filter((l) => l.category_id === c.id);
+  return `<div class="section-label">${icon(c.icon)}${esc(c.name)} <span class="section-count mono">${links.length}</span>
+      <button type="button" class="icon-btn" data-menu="cat" data-id="${c.id}" aria-label="Ações da categoria ${esc(c.name)}">${icon('more')}</button></div>
+    <div class="link-tiles">
+      ${links.map((l) => linkTile(l, c.color)).join('')}
+      <button type="button" class="ltile ltile-add" data-action="new-link" data-cat="${c.id}">${icon('plus')}Adicionar link</button>
+    </div>`;
+}
+
+function categoryCard(c, filterFn = () => true) {
+  const links = state.links.filter((l) => l.category_id === c.id && filterFn(l));
+  const down = links.filter((l) => linkHealth(l)?.cls === 'err').length;
+  return `<div class="card" data-cat="${c.id}">
+    <div class="card-head">
+      <span class="card-icon" style="${tileStyle(c.color)}">${icon(c.icon)}</span>
+      <div class="card-title"><h2>${esc(c.name)}</h2><p>${links.length} ${links.length === 1 ? 'link' : 'links'}${down ? ` · ${down} fora do ar` : ''}</p></div>
+      <div class="card-tools">
+        <button type="button" class="icon-btn" data-action="new-link" data-cat="${c.id}" aria-label="Adicionar link em ${esc(c.name)}">${icon('plus')}</button>
+        <button type="button" class="icon-btn" data-menu="cat" data-id="${c.id}" aria-label="Ações da categoria ${esc(c.name)}">${icon('more')}</button>
+      </div>
+    </div>
+    ${links.length ? `<ul class="rows">${links.map((l) => linkRow(l, c.color)).join('')}</ul>`
+      : `<div class="card-empty">${icon('link')}Nenhum link aqui ainda.<br><button type="button" data-action="new-link" data-cat="${c.id}">Adicionar o primeiro</button></div>`}
+  </div>`;
+}
+
+function containerState(c) {
+  if (c.state !== 'running') return { cls: c.state === 'restarting' || c.state === 'created' ? 'warn' : 'idle', label: c.state };
+  if (c.health === 'unhealthy') return { cls: 'err', label: 'unhealthy' };
+  if (c.health === 'starting' || c.state === 'restarting') return { cls: 'warn', label: 'iniciando' };
+  return { cls: 'ok', label: 'running' };
+}
+
+function containerUrl(c, port) {
+  if (c.url) return c.url;
+  const p = port ?? c.ports[0]?.public;
+  return p ? `${thisHost()}:${p}` : '';
+}
+
+function containerRow(c) {
+  const st = containerState(c);
+  const url = c.state === 'running' ? containerUrl(c) : '';
+  const name = containerLabel(c);
+  const image = c.image.replace(/^docker\.io\//, '').replace(/@sha256:.*/, '');
+  const tech = c.project && c.service ? c.service : c.name;
+  const ports = c.ports.length
+    ? `<span class="ports">${c.ports.map((p) => c.state === 'running'
+      ? `<a class="port" href="${esc(`${thisHost()}:${p.public}`)}" target="_blank" rel="noopener" title="${p.public} → ${p.private}">:${p.public}</a>`
+      : `<span class="port muted">:${p.public}</span>`).join('')}</span>`
+    : '';
+  const title = url
+    ? `<a class="stretch" href="${esc(url)}" target="_blank" rel="noopener">${esc(name)}</a>`
+    : `<span>${esc(name)}</span>`;
+  return `<li class="row" data-container="${c.id}">
+    <span class="dot ${st.cls}" title="${esc(c.status)}"></span>
+    <div class="row-main">
+      <span class="row-text">
+        <span class="row-name">${title}${c.self ? '<span class="tag">este painel</span>' : ''}</span>
+        <span class="row-sub mono" title="${esc(c.name)}">${c.alias ? `${esc(tech)} · ` : ''}${esc(image)}</span>
+        ${ports}
+      </span>
+    </div>
+    <button type="button" class="icon-btn more" data-menu="container" data-id="${c.id}" aria-label="Ações de ${esc(name)}" aria-haspopup="menu">${icon('more')}</button>
+  </li>`;
+}
+
+const underRoot = (dir) => {
+  const root = state.docker?.projectsDir;
+  return !!(root && dir && (dir === root || dir.startsWith(root + '/')));
+};
+const runningJobs = new Map(); // dir -> job id
+
+function composeTools(dir, project, running, compact = false) {
+  const d = state.docker;
+  if (!d?.compose || !underRoot(dir)) return '';
+  if (dir === d.selfWorkdir) {
+    return `<div class="card-tools"><button type="button" class="icon-btn" data-menu="compose" data-id="${esc(dir)}" aria-label="Ações do painel">${icon('more')}</button></div>`;
+  }
+  const busy = runningJobs.has(dir);
+  const quick = busy
+    ? `<button type="button" class="running-job" data-job-dir="${esc(dir)}"><i></i>executando…</button>`
+    : running
+      ? `<button type="button" class="${compact ? 'icon-btn' : 'btn btn-ghost quick'}" data-compose="restart" data-dir="${esc(dir)}" title="Reiniciar">${icon('restart')}${compact ? '' : 'Reiniciar'}</button>`
+      : `<button type="button" class="${compact ? 'icon-btn dock-up' : 'btn btn-primary quick'}" data-compose="up" data-dir="${esc(dir)}" title="Subir">${icon('play')}${compact ? '' : 'Subir'}</button>`;
+  return `<div class="card-tools">${quick}<button type="button" class="icon-btn" data-menu="compose" data-id="${esc(dir)}" aria-label="Ações do projeto ${esc(project?.name || dir)}">${icon('more')}</button></div>`;
+}
+
+// Containers agrupados por projeto compose + projetos cadastrados (usado nos cards e na faixa da Home)
+function dockerGroups() {
+  const d = state.docker;
+  if (!d?.available) return [];
+  const groups = new Map();
+  d.containers.forEach((c) => {
+    const key = c.project ? `p:${c.project}` : '';
+    if (!groups.has(key)) groups.set(key, { name: c.project, dir: c.workdir, list: [] });
+    groups.get(key).list.push(c);
+  });
+  state.projects.forEach((p) => {
+    const g = [...groups.values()].find((x) => x.dir === p.path);
+    if (g) g.registered = p;
+    else groups.set(`r:${p.id}`, { name: p.name, dir: p.path, list: [], registered: p });
+  });
+  return [...groups.keys()]
+    .sort((a, b) => {
+      if (!a) return 1;
+      if (!b) return -1;
+      return (groups.get(a).registered?.name || groups.get(a).name).localeCompare(groups.get(b).registered?.name || groups.get(b).name);
+    })
+    .map((key) => {
+      const g = groups.get(key);
+      const list = g.list.sort((a, b) => (a.state === 'running' ? 0 : 1) - (b.state === 'running' ? 0 : 1) || a.name.localeCompare(b.name));
+      const running = list.filter((c) => c.state === 'running').length;
+      const bad = list.filter((c) => c.health === 'unhealthy').length;
+      return {
+        key, g, list, running, bad,
+        stopped: list.length - running,
+        title: key ? (g.registered?.name || prettify(g.name)) : 'Containers avulsos',
+        dot: bad ? 'err' : !list.length || !running ? 'idle' : running < list.length ? 'warn' : 'ok',
+      };
+    });
+}
+
+// Home: uma faixa só, compacta — nome, status, botões e portas
+function dockerStrip() {
+  const d = state.docker;
+  if (!d) return null;
+  const head = (extra = '') => `<div class="section-label">${icon('box')}Docker${extra}<button type="button" class="section-link" data-filter="docker">ver detalhes</button></div>`;
+  if (!d.available) return `${head()}<p class="notice">${icon('alert')} Docker indisponível.</p>`;
+  const groups = dockerGroups();
+  const tiles = groups.map(({ key, g, list, running, title, dot }) => {
+    const ports = list.filter((c) => c.state === 'running').flatMap((c) => c.ports.map((p) => ({ c, p })));
+    const portsHtml = ports.length
+      ? ports.map(({ c, p }) => `<a class="port" href="${esc(`${thisHost()}:${p.public}`)}" target="_blank" rel="noopener" title="${esc(containerLabel(c))} · ${p.public} → ${p.private}">:${p.public}</a>`).join('')
+      : `<span class="dock-off">${list.length ? (running ? 'sem portas publicadas' : 'parado') : 'desligado'}</span>`;
+    const tools = key
+      ? composeTools(g.dir, g.registered || { name: g.name }, running, true)
+        || `<div class="card-tools"><button type="button" class="icon-btn" data-menu="project" data-id="${esc(g.name)}" aria-label="Ações de ${esc(title)}">${icon('more')}</button></div>`
+      : '';
+    const tip = [g.name && `compose: ${g.name}`, g.dir, `${running}/${list.length} rodando`].filter(Boolean).join('\n');
+    return `<div class="dock-tile ${dot}">
+      <div class="dock-head">
+        <span class="dot ${dot}"></span>
+        <span class="dock-name" title="${esc(tip)}">${esc(title)}</span>
+        <span class="dock-count mono">${running}/${list.length}</span>
+        ${tools}
+      </div>
+      <div class="ports">${portsHtml}</div>
+    </div>`;
+  });
+  if (d.compose) tiles.push(`<button type="button" class="dock-tile dock-add" data-action="add-project">${icon('plus')}Projeto</button>`);
+  return `${head(` <span class="section-count mono">${d.running}/${d.total}</span>`)}<div class="dock-row">${tiles.join('')}</div>`;
+}
+
+function dockerCards() {
+  const d = state.docker;
+  if (!d) return [`<div class="card skeleton"></div>`];
+  if (!d.available) {
+    return [`<div class="card"><div class="card-head"><span class="card-icon" style="${tileStyle('fold')}">${icon('box')}</span>
+      <div class="card-title"><h2>Docker</h2><p>indisponível</p></div></div>
+      <div class="banner err">${icon('alert')}Não consegui ler o Docker</div>
+      <p class="notice">Confira se o volume <code>/var/run/docker.sock</code> está montado no <code>docker-compose.yml</code>.<br><span class="mono">${esc(d.error || '')}</span></p></div>`];
+  }
+  const cards = dockerGroups().map(({ key, g, list, running, stopped, bad, title }) => {
+    const subtitle = g.registered?.description || g.dir || (key ? 'docker compose' : 'docker run');
+    const tip = [g.name && `compose: ${g.name}`, g.dir].filter(Boolean).join('\n');
+    const banner = !list.length
+      ? `<div class="banner warn">${icon('stop')}Projeto desligado</div>`
+      : bad
+        ? `<div class="banner err">${icon('alert')}${bad} ${bad === 1 ? 'container com problema' : 'containers com problema'}</div>`
+        : stopped && !running
+          ? `<div class="banner warn">${icon('stop')}Projeto parado</div>`
+          : stopped
+            ? `<div class="banner warn">${icon('alert')}${stopped} ${stopped === 1 ? 'container parado' : 'containers parados'}</div>`
+            : `<div class="banner ok">${icon('checkcircle')}Todos os containers rodando</div>`;
+    const tools = key
+      ? composeTools(g.dir, g.registered || { name: g.name }, running)
+        || `<div class="card-tools"><button type="button" class="icon-btn" data-menu="project" data-id="${esc(g.name)}" aria-label="Ações do projeto ${esc(g.name)}">${icon('more')}</button></div>`
+      : '';
+    return `<div class="card">
+      <div class="card-head">
+        <span class="card-icon" style="${tileStyle(key ? (running ? 'sky' : 'fold') : 'fold')}">${icon(key ? 'layers' : 'box')}</span>
+        <div class="card-title"><h2 title="${esc(tip)}">${esc(title)}</h2><p title="${esc(tip)}">${esc(subtitle)}</p></div>
+        ${tools}
+      </div>
+      <div class="counts">
+        <span class="c-run" title="Rodando">${icon('play')}${running}</span>
+        <span class="c-stop" title="Parados">${icon('stop')}${stopped}</span>
+        <span class="c-bad" title="Com problema">${icon('alert')}${bad}</span>
+        <span class="total">Total <b>${list.length}</b></span>
+      </div>
+      ${banner}
+      ${list.length ? `<ul class="rows">${list.map(containerRow).join('')}</ul>` : ''}
+    </div>`;
+  });
+  if (!cards.length && !d.compose) return [emptyCard('box', 'Nenhum container', 'Suba um projeto com docker compose e ele aparece aqui.')];
+  if (d.compose) {
+    cards.push(`<button type="button" class="add-card" data-action="add-project">${icon('plus')}Adicionar projeto Docker<small>escolha uma pasta com docker-compose.yml</small></button>`);
+  }
+  return cards;
+}
+
+function rulesSummary(src) {
+  const parts = [src.extensions];
+  parts.push(src.recursive ? `até ${src.max_depth} ${src.max_depth === 1 ? 'nível' : 'níveis'}` : 'só esta pasta');
+  if (src.exclude) parts.push(`ignora ${src.exclude}`);
+  return parts.join(' · ');
+}
+
+function formatSize(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+function formatDate(ms) {
+  return new Date(ms).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' });
+}
+
+/* ------------------------------------------------------------------ */
+/* Menu de ações                                                       */
+/* ------------------------------------------------------------------ */
+let menuAnchor = null;
+
+function openMenu(anchor, title, items) {
+  closeMenu();
+  const menu = $('#menu');
+  menu.innerHTML = (title ? `<div class="menu-title">${esc(title)}</div>` : '') + items.map((it, i) => {
+    if (it === '-') return '<hr>';
+    if (it.href) return `<a role="menuitem" ${linkAttrs(it.href)} data-i="${i}">${icon(it.icon)}${esc(it.label)}</a>`;
+    return `<button type="button" role="menuitem" class="${it.danger ? 'danger' : ''}" data-i="${i}">${icon(it.icon)}${esc(it.label)}</button>`;
+  }).join('');
+  menu.hidden = false;
+  menu._items = items;
+  menuAnchor = anchor;
+  anchor.setAttribute('aria-expanded', 'true');
+  if (window.matchMedia('(max-width: 899px)').matches) $('#scrim').hidden = false;
+  else {
+    const r = anchor.getBoundingClientRect();
+    const mw = menu.offsetWidth;
+    const mh = menu.offsetHeight;
+    let left = Math.min(r.right - mw, window.innerWidth - mw - 8);
+    left = Math.max(8, left);
+    let top = r.bottom + 4;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 4);
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
+  menu.querySelector('button, a')?.focus({ preventScroll: true });
+}
+
+function closeMenu() {
+  const menu = $('#menu');
+  if (menu.hidden) return;
+  menu.hidden = true;
+  $('#scrim').hidden = true;
+  menuAnchor?.setAttribute('aria-expanded', 'false');
+  menuAnchor = null;
+}
+
+$('#menu').addEventListener('click', (e) => {
+  const el = e.target.closest('[data-i]');
+  if (!el) return;
+  const item = $('#menu')._items[Number(el.dataset.i)];
+  closeMenu();
+  if (item.run) item.run();
+});
+$('#scrim').addEventListener('click', closeMenu);
+
+function linkMenu(anchor, id) {
+  const l = state.links.find((x) => x.id === id);
+  if (!l) return;
+  const siblings = state.links.filter((x) => x.category_id === l.category_id);
+  const idx = siblings.indexOf(l);
+  const href = resolveUrl(l);
+  const items = [
+    { icon: 'external', label: 'Abrir', run: () => openLink(l) },
+    { icon: 'copy', label: 'Copiar endereço', run: () => copy(new URL(href, location.href).href) },
+    { icon: 'star', label: l.pinned ? 'Remover dos favoritos' : 'Fixar nos favoritos', run: () => togglePin(l) },
+    '-',
+  ];
+  if (idx > 0) items.push({ icon: 'up', label: 'Mover para cima', run: () => moveLink(l, -1) });
+  if (idx < siblings.length - 1) items.push({ icon: 'down', label: 'Mover para baixo', run: () => moveLink(l, 1) });
+  items.push({ icon: 'edit', label: 'Editar', run: () => openLinkModal(l) });
+  items.push({ icon: 'trash', label: 'Excluir', danger: true, run: () => deleteLink(l) });
+  openMenu(anchor, l.name, items);
+}
+
+function containerMenu(anchor, id) {
+  const c = state.docker?.containers.find((x) => x.id === id);
+  if (!c) return;
+  const items = [];
+  if (c.state === 'running') {
+    if (c.url) items.push({ icon: 'external', label: 'Abrir', href: c.url });
+    c.ports.forEach((p) => items.push({ icon: 'external', label: `Abrir :${p.public}  (→ ${p.private})`, href: `${thisHost()}:${p.public}` }));
+  }
+  if (c.ports.length || c.url) {
+    items.push({ icon: 'copy', label: 'Copiar endereço', run: () => copy(containerUrl(c)) });
+    items.push({ icon: 'star', label: 'Salvar como link', run: () => openLinkModal(null, {
+      name: containerLabel(c),
+      url: c.url || `:${c.ports[0].public}`,
+      type: 'docker',
+      description: c.image,
+    }) });
+  }
+  if (state.docker.control && !c.self) {
+    if (items.length) items.push('-');
+    if (c.state === 'running') {
+      items.push({ icon: 'restart', label: 'Reiniciar', run: () => dockerAction(c, 'restart') });
+      items.push({ icon: 'stop', label: 'Parar', danger: true, run: () => dockerAction(c, 'stop') });
+    } else {
+      items.push({ icon: 'play', label: 'Iniciar', run: () => dockerAction(c, 'start') });
+    }
+  }
+  if (items.length && items[items.length - 1] !== '-') items.push('-');
+  items.push({ icon: 'edit', label: 'Renomear…', run: () => openNamesModal(c.project ? { project: c.project, dir: c.workdir } : { container: c }) });
+  openMenu(anchor, `${containerLabel(c)} · ${c.status}`, items);
+}
+
+function projectMenu(anchor, project) {
+  const list = state.docker?.containers.filter((c) => c.project === project && !c.self) || [];
+  const running = list.filter((c) => c.state === 'running');
+  const stopped = list.filter((c) => c.state !== 'running');
+  const items = [];
+  if (state.docker?.control) {
+    if (running.length) items.push({ icon: 'restart', label: 'Reiniciar todos', run: () => bulkDocker(running, 'restart', project) });
+    if (stopped.length) items.push({ icon: 'play', label: 'Iniciar parados', run: () => bulkDocker(stopped, 'start', project) });
+    if (running.length) items.push({ icon: 'stop', label: 'Parar todos', danger: true, run: () => bulkDocker(running, 'stop', project) });
+    if (items.length) items.push('-');
+  }
+  items.push({ icon: 'edit', label: 'Renomear…', run: () => openNamesModal({ project }) });
+  openMenu(anchor, prettify(project), items);
+}
+
+function docMenu(anchor, abs) {
+  const href = fileHref(abs);
+  const name = abs.split('/').pop();
+  const items = [];
+  if (TEXT_EXT.test(abs)) items.push({ icon: 'filetext', label: 'Ler aqui', run: () => openDoc(abs) });
+  items.push({ icon: 'external', label: 'Abrir arquivo', href });
+  items.push({ icon: 'copy', label: 'Copiar caminho', run: () => copy(abs) });
+  items.push({ icon: 'star', label: 'Salvar como link', run: () => openLinkModal(null, { name: name.replace(/\.[^.]+$/, ''), url: abs, type: 'file' }) });
+  openMenu(anchor, name, items);
+}
+
+function sourceMenu(anchor, id) {
+  const src = state.sources.find((x) => x.id === id);
+  if (!src) return;
+  openMenu(anchor, src.name, [
+    { icon: 'book', label: 'Abrir a wiki', run: () => { wikiSelect(src.id); setFilter('docs'); } },
+    { icon: 'external', label: 'Abrir em nova aba', href: wikiUrl(src.id) },
+    { icon: 'settings', label: 'Editar regras', run: () => openSourceModal(src) },
+    { icon: 'refresh', label: 'Recarregar arquivos', run: async () => { await loadDocs(true); if (src.id === wiki.selected) wikiForceReload(); render(false); toast('Arquivos recarregados'); } },
+    { icon: 'copy', label: 'Copiar caminho', run: () => copy(src.path) },
+    '-',
+    { icon: 'trash', label: 'Remover do painel', danger: true, run: () => removeSource(src) },
+  ]);
+}
+
+function catMenu(anchor, id) {
+  const c = catOf(id);
+  if (!c) return;
+  openMenu(anchor, c.name, [
+    { icon: 'plus', label: 'Adicionar link', run: () => openLinkModal(null, { category_id: c.id }) },
+    { icon: 'edit', label: 'Editar categoria', run: () => openCatModal(c) },
+    { icon: 'settings', label: 'Gerenciar categorias', run: () => openCatModal() },
+  ]);
+}
+
+/* ------------------------------------------------------------------ */
+/* Ações                                                               */
+/* ------------------------------------------------------------------ */
+function openLink(l) {
+  const href = resolveUrl(l);
+  if (l.type === 'file' && TEXT_EXT.test(l.url)) return openDoc(l.url.startsWith('/') ? l.url : '/' + l.url);
+  if (isExternal(href) || href.startsWith('/')) window.open(href, '_blank', 'noopener');
+  else location.href = href;
+}
+
+async function togglePin(l) {
+  try {
+    await api(`/api/links/${l.id}`, { method: 'PATCH', body: { pinned: !l.pinned } });
+    l.pinned = l.pinned ? 0 : 1;
+    render(false);
+    toast(l.pinned ? 'Fixado nos favoritos' : 'Removido dos favoritos');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function moveLink(l, dir) {
+  const siblings = state.links.filter((x) => x.category_id === l.category_id);
+  const i = siblings.indexOf(l);
+  const j = i + dir;
+  if (j < 0 || j >= siblings.length) return;
+  [siblings[i], siblings[j]] = [siblings[j], siblings[i]];
+  try {
+    await api('/api/links/order', { method: 'PUT', body: { ids: siblings.map((x) => x.id) } });
+    await loadState();
+    render(false);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function deleteLink(l) {
+  if (!confirm(`Excluir o link "${l.name}"?`)) return;
+  try {
+    await api(`/api/links/${l.id}`, { method: 'DELETE' });
+    await loadState();
+    render(false);
+    toast('Link excluído');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function dockerAction(c, action) {
+  const verbs = { restart: 'Reiniciando', stop: 'Parando', start: 'Iniciando' };
+  if (action === 'stop' && !confirm(`Parar o container "${c.name}"?`)) return;
+  toast(`${verbs[action]} ${c.name}…`);
+  try {
+    await api(`/api/docker/${c.id}/${action}`, { method: 'POST' });
+    await loadDocker();
+    render(false);
+    toast(`${c.name}: pronto`);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function bulkDocker(list, action, project) {
+  const verbs = { restart: 'Reiniciar', stop: 'Parar', start: 'Iniciar' };
+  if (!confirm(`${verbs[action]} ${list.length} container(s) do projeto "${project}"?`)) return;
+  toast(`${verbs[action]}: ${project}…`);
+  const results = await Promise.allSettled(list.map((c) => api(`/api/docker/${c.id}/${action}`, { method: 'POST' })));
+  const failed = results.filter((r) => r.status === 'rejected').length;
+  await loadDocker();
+  render(false);
+  toast(failed ? `${failed} falharam` : `${project}: pronto`, failed ? 'err' : 'ok');
+}
+
+/* ------------------------------------------------------------------ */
+/* Projetos docker compose                                             */
+/* ------------------------------------------------------------------ */
+const COMPOSE_LABELS = {
+  up: 'Subir', build: 'Subir com build', restart: 'Reiniciar', stop: 'Parar',
+  down: 'Derrubar (down)', pull: 'Atualizar imagens', logs: 'Ver logs',
+};
+
+function composeMenu(anchor, dir) {
+  const reg = state.projects.find((p) => p.path === dir);
+  const list = state.docker?.containers.filter((c) => c.workdir === dir) || [];
+  const running = list.some((c) => c.state === 'running');
+  const run = (action) => () => runCompose(dir, action);
+  const items = [];
+  const title = reg?.name || prettify(list[0]?.project || dir.split('/').pop());
+  if (dir === state.docker?.selfWorkdir) {
+    // O painel não se desliga por ele mesmo: só leitura e nomes
+    items.push({ icon: 'terminal', label: COMPOSE_LABELS.logs, run: run('logs') });
+    items.push({ icon: 'edit', label: 'Renomear…', run: () => openNamesModal({ dir }) });
+    items.push({ icon: 'copy', label: 'Copiar caminho', run: () => copy(dir) });
+    return openMenu(anchor, `${title} · este painel`, items);
+  }
+  if (!running) items.push({ icon: 'play', label: COMPOSE_LABELS.up, run: run('up') });
+  items.push({ icon: 'code', label: COMPOSE_LABELS.build, run: run('build') });
+  if (running) {
+    items.push({ icon: 'restart', label: COMPOSE_LABELS.restart, run: run('restart') });
+    items.push({ icon: 'stop', label: COMPOSE_LABELS.stop, run: run('stop') });
+  }
+  items.push({ icon: 'cloud', label: COMPOSE_LABELS.pull, run: run('pull') });
+  if (list.length) items.push({ icon: 'terminal', label: COMPOSE_LABELS.logs, run: run('logs') });
+  if (list.length) items.push({ icon: 'trash', label: COMPOSE_LABELS.down, danger: true, run: run('down') });
+  items.push('-');
+  items.push({ icon: 'edit', label: 'Renomear…', run: () => openNamesModal({ dir }) });
+  items.push({ icon: 'copy', label: 'Copiar caminho', run: () => copy(dir) });
+  if (reg) items.push({ icon: 'x', label: 'Remover do painel', run: () => removeProject(reg) });
+  else items.push({ icon: 'star', label: 'Fixar no painel', run: () => addProject(dir, '') });
+  openMenu(anchor, title, items);
+}
+
+async function runCompose(dir, action) {
+  const name = state.projects.find((p) => p.path === dir)?.name
+    || prettify(state.docker?.containers.find((c) => c.workdir === dir)?.project || dir.split('/').pop());
+  const confirmMsg = {
+    stop: `Parar os containers de "${name}"?`,
+    down: `Derrubar "${name}"? Os containers e redes do projeto serão removidos (volumes nomeados são mantidos).`,
+  }[action];
+  if (confirmMsg && !confirm(confirmMsg)) return;
+  try {
+    const { job } = await api('/api/compose/run', { method: 'POST', body: { path: dir, action } });
+    if (action !== 'logs') runningJobs.set(dir, job);
+    render(false);
+    showJob(job, `${name} · ${COMPOSE_LABELS[action]}`, dir);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+let jobTimer = null;
+function showJob(id, title, dir) {
+  clearTimeout(jobTimer);
+  $('#jobTitle').textContent = title;
+  $('#jobOutput').textContent = '';
+  $('#jobDot').className = 'dot warn';
+  if (!$('#jobModal').open) $('#jobModal').showModal();
+  const out = $('#jobOutput');
+  const poll = async () => {
+    let job;
+    try { job = await api(`/api/jobs/${id}`); } catch (e) { out.textContent += `\n${e.message}`; return; }
+    const atBottom = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+    out.textContent = job.output;
+    if (atBottom) out.scrollTop = out.scrollHeight;
+    if (job.status === 'running') {
+      if ($('#jobModal').open) jobTimer = setTimeout(poll, 800);
+      else watchJob(id, title, dir);
+      return;
+    }
+    finishJob(job, title, dir);
+  };
+  poll();
+}
+
+// Continua acompanhando em segundo plano quando o usuário fecha a janela de saída
+function watchJob(id, title, dir) {
+  const tick = async () => {
+    let job;
+    try { job = await api(`/api/jobs/${id}`); } catch { runningJobs.delete(dir); return; }
+    if (job.status === 'running') { setTimeout(tick, 2000); return; }
+    finishJob(job, title, dir);
+  };
+  setTimeout(tick, 2000);
+}
+
+async function finishJob(job, title, dir) {
+  $('#jobDot').className = `dot ${job.status === 'ok' ? 'ok' : 'err'}`;
+  if (job.action !== 'logs' && runningJobs.get(dir) === job.id) {
+    runningJobs.delete(dir);
+    toast(job.status === 'ok' ? `${title}: concluído` : `${title}: falhou (código ${job.code})`, job.status === 'ok' ? 'ok' : 'err');
+  }
+  await loadDocker();
+  render(false);
+}
+
+$('#jobCopy').addEventListener('click', () => copy($('#jobOutput').textContent));
+
+let discovered = [];
+async function openProjectModal() {
+  const form = $('#projForm');
+  form.reset();
+  $('#projError').textContent = '';
+  $('#projRootHint').textContent = `Precisa estar dentro de ${state.docker?.projectsDir || 'PROJECTS_DIR'}`;
+  $('#projDiscover').innerHTML = '<li class="p-empty">Procurando…</li>';
+  $('#projModal').showModal();
+  setTimeout(() => form.path.focus(), 50);
+  try {
+    discovered = (await api('/api/projects/discover')).items;
+    renderDiscover();
+  } catch (e) { $('#projDiscover').innerHTML = `<li class="p-empty">${esc(e.message)}</li>`; }
+}
+
+function renderDiscover() {
+  const root = state.docker?.projectsDir || '';
+  const qv = normalize($('#projFilter').value.trim());
+  const items = discovered.filter((d) => !qv || normalize(d.path).includes(qv));
+  $('#projDiscover').innerHTML = items.length ? items.map((d) => {
+    const running = state.docker?.containers.some((c) => c.workdir === d.path && c.state === 'running');
+    const action = d.self ? '<span class="tag">este painel</span>'
+      : d.registered ? '<span class="tag doc">no painel</span>'
+        : `<button type="button" class="btn btn-ghost" data-add-project="${esc(d.path)}">${icon('plus')}Adicionar</button>`;
+    return `<li>
+      <span class="dot ${running ? 'ok' : 'idle'}" title="${running ? 'rodando' : 'parado'}"></span>
+      <span class="row-text"><span class="row-name"><span>${esc(d.name)}</span></span>
+      <span class="row-sub mono">${esc(d.path.slice(root.length) || '/')}/${esc(d.file)}</span></span>
+      ${action}
+    </li>`;
+  }).join('') : '<li class="p-empty">Nenhum docker-compose encontrado.</li>';
+}
+
+$('#projFilter').addEventListener('input', renderDiscover);
+$('#projDiscover').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-add-project]');
+  if (b) addProject(b.dataset.addProject, '', b);
+});
+
+async function addProject(path, name, btn) {
+  try {
+    await api('/api/projects', { method: 'POST', body: { path, name } });
+    await loadProjects();
+    render(false);
+    toast('Projeto adicionado');
+    const d = discovered.find((x) => x.path === path);
+    if (d) { d.registered = true; renderDiscover(); }
+    return true;
+  } catch (e) {
+    if (btn || !$('#projModal').open) toast(e.message, 'err');
+    else $('#projError').textContent = e.message;
+    return false;
+  }
+}
+
+async function removeProject(p) {
+  if (!confirm(`Remover "${p.name}" do painel? Os containers não são afetados.`)) return;
+  try {
+    await api(`/api/projects/${p.id}`, { method: 'DELETE' });
+    await loadProjects();
+    render(false);
+    toast('Projeto removido do painel');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+$('#projForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = e.currentTarget;
+  const path = form.path.value.trim();
+  if (!path) { $('#projError').textContent = 'Informe o caminho.'; return; }
+  if (await addProject(path, form.name.value.trim())) $('#projModal').close();
+});
+
+/* ------------------------------------------------------------------ */
+/* Nomes amigáveis (projetos e containers)                             */
+/* ------------------------------------------------------------------ */
+let namesCtx = null;
+
+function openNamesModal({ dir, project, container } = {}) {
+  const all = state.docker?.containers || [];
+  let list;
+  if (container) list = [container];
+  else if (dir) list = all.filter((c) => c.workdir === dir);
+  else list = all.filter((c) => c.project === project);
+  dir = dir || list[0]?.workdir || '';
+  project = project || list[0]?.project || '';
+  const reg = dir ? state.projects.find((p) => p.path === dir) : null;
+  // Só dá para guardar nome do projeto se ele estiver dentro de PROJECTS_DIR (vira um projeto cadastrado)
+  const canProject = !container && !!dir && (!!reg || (state.docker?.compose && underRoot(dir)));
+  namesCtx = { dir, project, reg, canProject, list };
+
+  const form = $('#namesForm');
+  form.reset();
+  $('#namesError').textContent = '';
+  $('#namesProject').hidden = !canProject;
+  $('#nmTech').textContent = project ? `compose: ${project}${dir ? ` · ${dir}` : ''}` : (container ? `container: ${container.name}` : '');
+  form.pname.value = reg?.name || '';
+  form.pname.placeholder = prettify(project || dir.split('/').pop());
+  form.pdesc.value = reg?.description || '';
+  $('#namesList').innerHTML = list.length ? list.map((c, i) => {
+    const tech = c.project && c.service ? c.service : c.name;
+    return `<div class="field name-row">
+      <label for="nm${i}"><span class="mono">${esc(tech)}</span><span class="opt">${esc(c.image.replace(/@sha256:.*/, ''))}</span></label>
+      <input id="nm${i}" data-key="${esc(c.key)}" maxlength="80" value="${esc(c.alias || '')}" placeholder="${esc(prettify(tech))}">
+    </div>`;
+  }).join('') : '<p class="hint">Projeto desligado: os containers aparecem aqui quando ele estiver rodando.</p>';
+  $('#namesContainersLabel').hidden = !list.length;
+  $('#namesModal').showModal();
+  setTimeout(() => (canProject ? form.pname : form.querySelector('[data-key]'))?.focus(), 50);
+}
+
+$('#namesForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!namesCtx) return;
+  const form = e.currentTarget;
+  const { dir, reg, canProject } = namesCtx;
+  const name = form.pname.value.trim();
+  const description = form.pdesc.value.trim();
+  try {
+    if (canProject && reg) {
+      await api(`/api/projects/${reg.id}`, { method: 'PUT', body: { name: name || reg.name, description } });
+    } else if (canProject && (name || description)) {
+      await api('/api/projects', { method: 'POST', body: { path: dir, name, description } });
+    }
+    const items = [...document.querySelectorAll('#namesList [data-key]')].map((inp) => ({ key: inp.dataset.key, name: inp.value.trim() }));
+    if (items.length) await api('/api/service-names', { method: 'PUT', body: { items } });
+    $('#namesModal').close();
+    await Promise.all([loadProjects(), loadDocker()]);
+    render(false);
+    toast('Nomes atualizados');
+  } catch (err) { $('#namesError').textContent = err.message; }
+});
+
+/* ------------------------------------------------------------------ */
+/* Fontes de documentação                                              */
+/* ------------------------------------------------------------------ */
+let editingSource = null;
+let srcExts = new Set(['md']);
+
+function sourceBody(form) {
+  return {
+    path: form.path.value.trim(),
+    name: form.elements.name.value.trim(),
+    extensions: [...srcExts].join(', '),
+    recursive: form.recursive.checked,
+    max_depth: Number(form.max_depth.value),
+    exclude: form.exclude.value,
+    sort: form.sort.value,
+    show: Number(form.show.value),
+  };
+}
+
+function openSourceModal(src = null) {
+  editingSource = src;
+  const form = $('#srcForm');
+  form.reset();
+  $('#srcError').textContent = '';
+  $('#srcPreviewText').textContent = 'Veja quantos arquivos entram antes de salvar.';
+  $('#srcPreviewList').innerHTML = '';
+  $('#srcBrowser').hidden = true;
+  $('#srcTitle').textContent = src ? `Regras de "${src.name}"` : 'Adicionar documentação';
+  $('#srcDelete').hidden = !src;
+  $('#srcRootHint').textContent = state.docsRoot
+    ? `Precisa estar dentro de ${state.docsRoot}. Pastas ocultas (.algo) nunca entram.`
+    : 'DOCS_ROOT não está configurado no .env.';
+  form.path.value = src?.path || '';
+  form.elements.name.value = src?.name || '';
+  form.recursive.checked = src ? !!src.recursive : true;
+  form.max_depth.value = src?.max_depth ?? 5;
+  form.exclude.value = src?.exclude || '';
+  form.sort.value = src?.sort || 'recent';
+  form.show.value = src?.show ?? 15;
+  srcExts = new Set((src?.extensions || 'md').split(/[\s,]+/).filter(Boolean));
+  renderExtChips();
+  syncDepth();
+  $('#srcModal').showModal();
+  setTimeout(() => form.path.focus(), 50);
+}
+
+function renderExtChips() {
+  $('#srcExts').innerHTML = (state.docAllowed.length ? state.docAllowed : ['md', 'txt', 'pdf'])
+    .map((e) => `<button type="button" data-ext="${e}" aria-pressed="${srcExts.has(e)}">.${e}</button>`).join('');
+}
+function syncDepth() { $('#sDepth').disabled = !$('#sRecursive').checked; }
+
+$('#srcExts').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-ext]');
+  if (!b) return;
+  const ext = b.dataset.ext;
+  if (srcExts.has(ext)) { if (srcExts.size > 1) srcExts.delete(ext); } else srcExts.add(ext);
+  renderExtChips();
+});
+$('#sRecursive').addEventListener('change', syncDepth);
+
+// Navegador de pastas
+async function browseTo(path) {
+  try {
+    const r = await api(`/api/fs/dirs?path=${encodeURIComponent(path || state.docsRoot)}`);
+    $('#srcBrowser').hidden = false;
+    $('#srcCwd').textContent = r.path;
+    $('#srcCwd').dataset.path = r.path;
+    $('#srcUp').disabled = !r.parent;
+    $('#srcUp').dataset.path = r.parent || '';
+    $('#srcDirs').innerHTML = (r.dirs.length
+      ? r.dirs.map((d) => `<li data-browse="${esc(d.path)}">${icon('folder')}<span class="row-text"><span class="row-name"><span>${esc(d.name)}</span></span></span></li>`).join('')
+      : '<li class="p-empty">Sem subpastas.</li>')
+      + (r.files ? `<li class="p-empty">${r.files} ${r.files === 1 ? 'arquivo' : 'arquivos'} de documentação nesta pasta</li>` : '');
+  } catch (e) { $('#srcError').textContent = e.message; }
+}
+$('#srcBrowseBtn').addEventListener('click', () => {
+  if (!$('#srcBrowser').hidden) { $('#srcBrowser').hidden = true; return; }
+  const cur = $('#sPath').value.trim();
+  browseTo(cur && state.docsRoot && cur.startsWith(state.docsRoot) ? cur : state.docsRoot);
+});
+$('#srcDirs').addEventListener('click', (e) => {
+  const li = e.target.closest('[data-browse]');
+  if (li) browseTo(li.dataset.browse);
+});
+$('#srcUp').addEventListener('click', () => { if ($('#srcUp').dataset.path) browseTo($('#srcUp').dataset.path); });
+$('#srcPick').addEventListener('click', () => {
+  $('#sPath').value = $('#srcCwd').dataset.path;
+  $('#srcBrowser').hidden = true;
+  testSourceRules();
+});
+
+async function testSourceRules() {
+  const body = sourceBody($('#srcForm'));
+  if (!body.path) { $('#srcError').textContent = 'Informe o caminho.'; return; }
+  $('#srcError').textContent = '';
+  $('#srcPreviewText').textContent = 'Lendo a pasta…';
+  try {
+    const r = await api('/api/docsources/preview', { method: 'POST', body });
+    $('#srcPreviewText').innerHTML = `<strong>${r.count}${r.truncated ? '+' : ''}</strong> ${r.count === 1 ? 'arquivo entra' : 'arquivos entram'} com essas regras${r.count > r.sample.length ? '. Primeiros:' : ':'}`;
+    $('#srcPreviewList').innerHTML = r.sample.map((x) => `<li>${esc(x)}</li>`).join('');
+  } catch (e) {
+    $('#srcPreviewText').textContent = '';
+    $('#srcPreviewList').innerHTML = '';
+    $('#srcError').textContent = e.message;
+  }
+}
+$('#srcTest').addEventListener('click', testSourceRules);
+
+$('#srcForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = sourceBody(e.currentTarget);
+  if (!body.path) { $('#srcError').textContent = 'Informe o caminho.'; return; }
+  try {
+    const saved = editingSource
+      ? await api(`/api/docsources/${editingSource.id}`, { method: 'PUT', body })
+      : await api('/api/docsources', { method: 'POST', body });
+    $('#srcModal').close();
+    wiki.selected = saved.id;
+    wikiForceReload();
+    await loadDocs(true);
+    render(false);
+    toast(editingSource ? 'Regras atualizadas' : 'Documentação adicionada');
+  } catch (err) { $('#srcError').textContent = err.message; }
+});
+
+async function removeSource(src) {
+  if (!confirm(`Remover "${src.name}" do painel? Os arquivos não são apagados.`)) return false;
+  try {
+    await api(`/api/docsources/${src.id}`, { method: 'DELETE' });
+    await loadDocs();
+    render(false);
+    toast('Fonte removida do painel');
+    return true;
+  } catch (e) { toast(e.message, 'err'); return false; }
+}
+$('#srcDelete').addEventListener('click', async () => {
+  if (editingSource && (await removeSource(editingSource))) $('#srcModal').close();
+});
+
+/* ------------------------------------------------------------------ */
+/* Documentação: pastas à esquerda, wiki (Docsify) ao lado             */
+/* ------------------------------------------------------------------ */
+const wiki = { selected: null, routes: {}, reading: false };
+try {
+  wiki.selected = Number(localStorage.getItem('painel.wiki.src')) || null;
+  wiki.routes = JSON.parse(localStorage.getItem('painel.wiki.routes') || '{}');
+} catch { /* sem storage */ }
+
+function wikiPersist() {
+  try {
+    localStorage.setItem('painel.wiki.src', String(wiki.selected ?? ''));
+    localStorage.setItem('painel.wiki.routes', JSON.stringify(wiki.routes));
+  } catch { /* sem storage */ }
+}
+
+const wikiUrl = (id) => `/wiki/${id}/${wiki.routes[id] ? '#' + wiki.routes[id] : ''}`;
+
+function wikiRender() {
+  if (!state.sources.some((s) => s.id === wiki.selected)) wiki.selected = state.sources[0]?.id ?? null;
+  $('#wikiSources').innerHTML = state.sources.length ? state.sources.map((src) => {
+    const r = state.sourceFiles[src.id] || { files: [] };
+    const n = r.files.length;
+    return `<li class="wsrc${src.id === wiki.selected ? ' active' : ''}">
+      <button type="button" class="wsrc-main" data-wsrc="${src.id}" title="${esc(src.path)}&#10;${esc(rulesSummary(src))}">
+        <span class="mono-tile" style="${tileStyle('crease')}">${icon('book')}</span>
+        <span class="row-text"><span class="row-name"><span>${esc(src.name)}</span></span>
+        <span class="row-sub">${n}${r.truncated ? '+' : ''} ${n === 1 ? 'arquivo' : 'arquivos'}${r.error ? ' · erro' : ''}</span></span>
+      </button>
+      <button type="button" class="icon-btn more" data-menu="source" data-id="${src.id}" aria-label="Ações de ${esc(src.name)}">${icon('more')}</button>
+    </li>`;
+  }).join('') : '';
+
+  const frame = $('#wikiFrame');
+  const has = wiki.selected != null;
+  frame.hidden = !has;
+  $('#wikiEmpty').hidden = has;
+  $('#wikiBar').hidden = !has;
+  // No celular mostra uma coluna por vez; sem pastas, mostra direto o convite para adicionar
+  $('#wiki').classList.toggle('reading', !has || wiki.reading);
+  if (!has) return;
+  const src = state.sources.find((s) => s.id === wiki.selected);
+  $('#wikiTitle').textContent = src.name;
+  $('#wikiTitle').title = src.path;
+  $('#wikiOpenTab').href = wikiUrl(src.id);
+  if (frame.dataset.src !== String(src.id)) {
+    frame.dataset.src = String(src.id);
+    frame.src = wikiUrl(src.id);
+  }
+}
+
+function wikiSelect(id, route) {
+  wiki.selected = id;
+  if (route !== undefined) wiki.routes[id] = route;
+  wiki.reading = true;
+  wikiPersist();
+  wikiForceReload();
+  if (state.filter === 'docs') wikiRender();
+}
+
+function wikiForceReload() {
+  $('#wikiFrame').dataset.src = '';
+}
+
+// A wiki avisa a página aberta: guardamos para reabrir no mesmo ponto
+window.addEventListener('message', (e) => {
+  if (e.origin !== location.origin || e.data?.type !== 'painel-wiki-route') return;
+  if (e.source !== $('#wikiFrame').contentWindow || wiki.selected == null) return;
+  wiki.routes[wiki.selected] = e.data.path;
+  wikiPersist();
+  $('#wikiOpenTab').href = wikiUrl(wiki.selected);
+});
+
+$('#wikiSources').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-wsrc]');
+  if (!b) return;
+  const id = Number(b.dataset.wsrc);
+  if (id === wiki.selected) { wiki.reading = true; return wikiRender(); }
+  wiki.selected = id;
+  wiki.reading = true;
+  wikiPersist();
+  wikiRender();
+});
+$('#wikiBack').addEventListener('click', () => { wiki.reading = false; wikiRender(); });
+
+/* ------------------------------------------------------------------ */
+/* Formulário de link                                                  */
+/* ------------------------------------------------------------------ */
+let editingLink = null;
+
+function openLinkModal(link = null, preset = {}) {
+  editingLink = link;
+  const form = $('#linkForm');
+  form.reset();
+  $('#linkError').textContent = '';
+  $$('#linkForm [aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
+  $('#fCat').innerHTML = state.categories.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+  if (!state.categories.length) {
+    toast('Crie uma categoria primeiro', 'err');
+    return openCatModal();
+  }
+  const v = link || preset;
+  const currentCat = state.filter.startsWith('cat:') ? Number(state.filter.slice(4)) : null;
+  form.name.value = v.name || '';
+  form.url.value = v.url || '';
+  form.type.value = v.type || 'url';
+  form.description.value = v.description || '';
+  form.pinned.checked = !!v.pinned;
+  form.category_id.value = String(v.category_id || currentCat || guessCategory(v.type) || state.categories[0].id);
+  $('#linkModalTitle').textContent = link ? 'Editar link' : 'Novo link';
+  $('#linkDelete').hidden = !link;
+  $('#linkModal').showModal();
+  setTimeout(() => (link ? form.url : form.name).focus(), 50);
+}
+
+function guessCategory(type) {
+  if (type === 'doc' || type === 'file') return state.categories.find((c) => /doc|wiki/i.test(c.name))?.id;
+  if (type === 'docker') return state.categories.find((c) => /docker|projet|dev/i.test(c.name))?.id;
+  return null;
+}
+
+$('#linkForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = e.currentTarget;
+  const body = {
+    name: form.name.value.trim(),
+    url: form.url.value.trim(),
+    type: form.type.value,
+    category_id: Number(form.category_id.value),
+    description: form.description.value.trim(),
+    pinned: form.pinned.checked,
+  };
+  if (/^\d{2,5}(\/|$)/.test(body.url)) body.url = ':' + body.url;
+  if (body.type === 'url' && /^[\w-]+(\.[\w-]+)+(:\d+)?(\/.*)?$/.test(body.url)) body.url = 'https://' + body.url;
+  let bad = false;
+  [['name', body.name], ['url', body.url]].forEach(([k, val]) => {
+    if (val) form[k].removeAttribute('aria-invalid'); else form[k].setAttribute('aria-invalid', 'true');
+    bad = bad || !val;
+  });
+  if (bad) { $('#linkError').textContent = 'Preencha nome e endereço.'; return; }
+  try {
+    if (editingLink) await api(`/api/links/${editingLink.id}`, { method: 'PUT', body });
+    else await api('/api/links', { method: 'POST', body });
+    $('#linkModal').close();
+    await loadState();
+    render(false);
+    toast(editingLink ? 'Link atualizado' : 'Link adicionado');
+    loadHealth();
+  } catch (err) { $('#linkError').textContent = err.message; }
+});
+
+$('#linkDelete').addEventListener('click', async () => {
+  if (!editingLink) return;
+  const l = editingLink;
+  if (!confirm(`Excluir o link "${l.name}"?`)) return;
+  try {
+    await api(`/api/links/${l.id}`, { method: 'DELETE' });
+    $('#linkModal').close();
+    await loadState();
+    render(false);
+    toast('Link excluído');
+  } catch (e) { $('#linkError').textContent = e.message; }
+});
+
+/* ------------------------------------------------------------------ */
+/* Categorias                                                          */
+/* ------------------------------------------------------------------ */
+const catDraft = { id: null, icon: 'folder', color: 'coral' };
+
+function openCatModal(edit = null) {
+  renderCatList();
+  resetCatForm(edit);
+  if (!$('#catModal').open) $('#catModal').showModal();
+}
+
+function renderCatList() {
+  const list = state.categories;
+  $('#catList').innerHTML = list.length ? list.map((c, i) => `<li>
+    <span class="mono-tile" style="${tileStyle(c.color)}">${icon(c.icon)}</span>
+    <span class="name">${esc(c.name)}</span>
+    <button type="button" class="icon-btn" data-cat-act="up" data-id="${c.id}" aria-label="Subir" ${i === 0 ? 'disabled style="opacity:.3"' : ''}>${icon('up')}</button>
+    <button type="button" class="icon-btn" data-cat-act="down" data-id="${c.id}" aria-label="Descer" ${i === list.length - 1 ? 'disabled style="opacity:.3"' : ''}>${icon('down')}</button>
+    <button type="button" class="icon-btn" data-cat-act="edit" data-id="${c.id}" aria-label="Editar">${icon('edit')}</button>
+    <button type="button" class="icon-btn" data-cat-act="del" data-id="${c.id}" aria-label="Excluir">${icon('trash')}</button>
+  </li>`).join('') : '<li class="name" style="color:var(--subtle)">Nenhuma categoria.</li>';
+}
+
+function resetCatForm(edit = null) {
+  const form = $('#catForm');
+  catDraft.id = edit?.id ?? null;
+  catDraft.icon = edit?.icon || 'folder';
+  catDraft.color = edit?.color || 'coral';
+  form.name.value = edit?.name || '';
+  $('#catError').textContent = '';
+  $('#catFormTitle').textContent = edit ? `Editando "${edit.name}"` : 'Nova categoria';
+  $('#catSubmit').innerHTML = edit ? `${icon('check')}Salvar` : `${icon('plus')}Adicionar`;
+  $('#catCancel').hidden = !edit;
+  $('#iconPicker').innerHTML = CAT_ICONS.map((n) => `<button type="button" data-pick-icon="${n}" aria-label="${n}" aria-pressed="${n === catDraft.icon}">${icon(n)}</button>`).join('');
+  $('#colorPicker').innerHTML = Object.entries(COLORS).map(([n, hex]) => `<button type="button" data-pick-color="${n}" aria-label="${n}" aria-pressed="${n === catDraft.color}"><span class="swatch" style="background:${hex}"></span></button>`).join('');
+  if (edit) form.name.focus();
+}
+
+$('#catModal').addEventListener('click', async (e) => {
+  const pi = e.target.closest('[data-pick-icon]');
+  if (pi) {
+    catDraft.icon = pi.dataset.pickIcon;
+    $$('[data-pick-icon]').forEach((b) => b.setAttribute('aria-pressed', b === pi));
+    return;
+  }
+  const pc = e.target.closest('[data-pick-color]');
+  if (pc) {
+    catDraft.color = pc.dataset.pickColor;
+    $$('[data-pick-color]').forEach((b) => b.setAttribute('aria-pressed', b === pc));
+    return;
+  }
+  const act = e.target.closest('[data-cat-act]');
+  if (!act) return;
+  const id = Number(act.dataset.id);
+  const c = catOf(id);
+  if (act.dataset.catAct === 'edit') return resetCatForm(c);
+  if (act.dataset.catAct === 'del') {
+    const n = state.links.filter((l) => l.category_id === id).length;
+    if (!confirm(n ? `Excluir "${c.name}" e seus ${n} link(s)?` : `Excluir "${c.name}"?`)) return;
+    try {
+      await api(`/api/categories/${id}`, { method: 'DELETE' });
+      if (state.filter === `cat:${id}`) state.filter = 'all';
+      await loadState();
+      renderCatList(); resetCatForm(); render(false);
+      toast('Categoria excluída');
+    } catch (err) { toast(err.message, 'err'); }
+    return;
+  }
+  const ids = state.categories.map((x) => x.id);
+  const i = ids.indexOf(id);
+  const j = act.dataset.catAct === 'up' ? i - 1 : i + 1;
+  if (j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  await api('/api/categories/order', { method: 'PUT', body: { ids } });
+  await loadState();
+  renderCatList(); render(false);
+});
+
+$('#catCancel').addEventListener('click', () => resetCatForm());
+
+$('#catForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = e.currentTarget.name.value.trim();
+  if (!name) { $('#catError').textContent = 'Dê um nome para a categoria.'; return; }
+  const body = { name, icon: catDraft.icon, color: catDraft.color };
+  try {
+    if (catDraft.id) await api(`/api/categories/${catDraft.id}`, { method: 'PUT', body });
+    else await api('/api/categories', { method: 'POST', body });
+    toast(catDraft.id ? 'Categoria atualizada' : 'Categoria criada');
+    await loadState();
+    renderCatList(); resetCatForm(); render(false);
+  } catch (err) { $('#catError').textContent = err.message; }
+});
+
+/* ------------------------------------------------------------------ */
+/* Leitor de documentos                                                */
+/* ------------------------------------------------------------------ */
+// Resolve [[wikilinks]] procurando primeiro na mesma fonte do documento aberto
+function findDoc(target, fromPath) {
+  const t = target.toLowerCase().replace(/#.*$/, '').replace(/\.(md|markdown)$/, '');
+  const base = t.split('/').pop();
+  const from = state.docs.find((f) => f.path === fromPath);
+  const pool = from ? [...state.docs.filter((f) => f.src.id === from.src.id), ...state.docs.filter((f) => f.src.id !== from.src.id)] : state.docs;
+  const noExt = (f) => f.rel.toLowerCase().replace(/\.(md|markdown)$/, '');
+  const hit = pool.find((f) => noExt(f) === t) || pool.find((f) => noExt(f).endsWith('/' + t))
+    || pool.find((f) => f.name.toLowerCase().replace(/\.(md|markdown)$/, '') === base);
+  return hit ? hit.path : null;
+}
+
+async function openDoc(abs) {
+  const meta = state.docs.find((f) => f.path === abs);
+  if (meta) {
+    // .md abre direto; os demais formatos abrem na página de visualização da wiki
+    wikiSelect(meta.src.id, '/' + (/\.md$/i.test(abs) ? meta.rel.replace(/\.md$/i, '') : `${meta.rel}.view`));
+    setFilter('docs');
+    return;
+  }
+  const href = fileHref(abs);
+  if (!TEXT_EXT.test(abs)) { window.open(href, '_blank', 'noopener'); return; }
+  $('#docTitle').textContent = meta ? `${meta.src.name} / ${meta.rel}` : abs;
+  $('#docTitle').title = abs;
+  $('#docRaw').href = href;
+  $('#docBody').innerHTML = '<div class="card skeleton" style="height:160px"></div>';
+  if (!$('#docModal').open) $('#docModal').showModal();
+  try {
+    const res = await fetch(href);
+    if (!res.ok) throw new Error(res.status === 403 ? 'Esse arquivo não está em nenhuma fonte cadastrada' : `Arquivo não encontrado (${res.status})`);
+    const text = await res.text();
+    const dir = abs.slice(0, abs.lastIndexOf('/'));
+    $('#docBody').innerHTML = MD_EXT.test(abs) ? renderMarkdown(text, { dir, findDoc: (t) => findDoc(t, abs) }) : `<div class="raw">${esc(text)}</div>`;
+    $('#docBody').scrollTop = 0;
+  } catch (e) {
+    $('#docBody').innerHTML = `<div class="banner err">${icon('alert')}${esc(e.message)}</div>`;
+  }
+}
+
+$('#docBody').addEventListener('click', (e) => {
+  const a = e.target.closest('[data-doc]');
+  if (!a) return;
+  e.preventDefault();
+  openDoc(a.dataset.doc);
+});
+
+/* ------------------------------------------------------------------ */
+/* Busca (paleta de comandos)                                          */
+/* ------------------------------------------------------------------ */
+let paletteItems = [];
+let paletteIndex = 0;
+
+function normalize(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); }
+
+function searchIndex() {
+  const items = [];
+  state.links.forEach((l) => {
+    const c = catOf(l.category_id);
+    items.push({ kind: c?.name || 'link', title: l.name, sub: l.description || hostOf(l.url), color: c?.color, mono: initials(l.name),
+      hay: normalize(`${l.name} ${l.url} ${l.description} ${c?.name}`), run: () => openLink(l) });
+  });
+  (state.docker?.containers || []).forEach((c) => {
+    const url = c.state === 'running' ? containerUrl(c) : '';
+    const reg = state.projects.find((p) => p.path === c.workdir);
+    items.push({ kind: 'docker', title: c.project ? `${reg?.name || prettify(c.project)} · ${containerLabel(c)}` : containerLabel(c),
+      sub: `${c.state}${c.ports.length ? ' · ' + c.ports.map((p) => ':' + p.public).join(' ') : ''}`, color: 'sky', ico: 'box',
+      hay: normalize(`${c.name} ${c.alias} ${reg?.name} ${c.project} ${c.service} ${c.image} ${c.ports.map((p) => p.public).join(' ')} docker`),
+      run: () => (url ? window.open(url, '_blank', 'noopener') : toast('Container sem porta aberta', 'err')) });
+  });
+  state.projects.forEach((p) => {
+    const running = (state.docker?.containers || []).some((c) => c.workdir === p.path && c.state === 'running');
+    items.push({ kind: 'projeto', title: p.name, sub: `${running ? 'rodando' : 'desligado'} · ${p.path}`, color: running ? 'sky' : 'fold', ico: 'layers',
+      hay: normalize(`${p.name} ${p.path} projeto compose docker`),
+      run: () => { setFilter('docker'); } });
+  });
+  state.docs.forEach((f) => items.push({ kind: f.src.name, title: f.name.replace(/\.(md|markdown)$/i, ''), sub: f.dir || '/', color: 'crease', ico: 'filetext',
+    doc: true, hay: normalize(`${f.rel} ${f.src.name} docs`), run: () => openDoc(f.path) }));
+  return items;
+}
+
+function renderPalette() {
+  const qv = normalize($('#paletteInput').value.trim());
+  const all = searchIndex();
+  if (!qv) paletteItems = all.filter((it) => !it.doc).slice(0, 30);
+  else {
+    const terms = qv.split(/\s+/);
+    paletteItems = all
+      .filter((it) => terms.every((t) => it.hay.includes(t)))
+      .map((it) => ({ it, score: normalize(it.title).startsWith(terms[0]) ? 0 : normalize(it.title).includes(terms[0]) ? 1 : 2 }))
+      .sort((a, b) => a.score - b.score)
+      .map((x) => x.it)
+      .slice(0, 50);
+  }
+  paletteIndex = 0;
+  $('#paletteList').innerHTML = paletteItems.length
+    ? paletteItems.map((it, i) => `<li role="option" data-pi="${i}" aria-selected="${i === 0}">
+        <span class="mono-tile" style="${tileStyle(it.color)}">${it.ico ? icon(it.ico) : esc(it.mono)}</span>
+        <span class="row-text"><span class="row-name"><span>${esc(it.title)}</span></span><span class="row-sub">${esc(it.sub)}</span></span>
+        <span class="tag p-kind">${esc(it.kind)}</span></li>`).join('')
+    : '<li class="p-empty">Nada encontrado.</li>';
+}
+
+function movePalette(delta) {
+  if (!paletteItems.length) return;
+  paletteIndex = (paletteIndex + delta + paletteItems.length) % paletteItems.length;
+  $$('#paletteList [data-pi]').forEach((li, i) => li.setAttribute('aria-selected', i === paletteIndex));
+  $(`#paletteList [data-pi="${paletteIndex}"]`)?.scrollIntoView({ block: 'nearest' });
+}
+
+function runPalette(i) {
+  const it = paletteItems[i];
+  if (!it) return;
+  $('#palette').close();
+  it.run();
+}
+
+function openPalette() {
+  closeMenu();
+  $('#paletteInput').value = '';
+  renderPalette();
+  $('#palette').showModal();
+  $('#paletteInput').focus();
+}
+
+$('#paletteInput').addEventListener('input', renderPalette);
+$('#paletteInput').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); movePalette(1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); movePalette(-1); }
+  else if (e.key === 'Enter') { e.preventDefault(); runPalette(paletteIndex); }
+});
+$('#paletteList').addEventListener('click', (e) => {
+  const li = e.target.closest('[data-pi]');
+  if (li) runPalette(Number(li.dataset.pi));
+});
+
+/* ------------------------------------------------------------------ */
+/* Tema, relógio e eventos globais                                     */
+/* ------------------------------------------------------------------ */
+function isDark() {
+  const t = document.documentElement.dataset.theme;
+  return t ? t === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+function syncThemeIcon() {
+  $$('[data-action="theme"]').forEach((b) => { b.innerHTML = icon(isDark() ? 'sun' : 'moon'); });
+  $$('meta[name="theme-color"]').forEach((m) => m.setAttribute('content', isDark() ? '#1A1A1A' : '#FAFAFA'));
+}
+function toggleTheme() {
+  const next = isDark() ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('painel.theme', next); } catch { /* sem storage */ }
+  syncThemeIcon();
+}
+
+function tickClock() {
+  $('#statClock').textContent = new Date().toLocaleTimeString('pt-BR');
+}
+
+function setFilter(f) {
+  if (state.filter === f) return;
+  state.filter = f;
+  try { localStorage.setItem('painel.filter', f); } catch { /* sem storage */ }
+  render(true);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function refreshAll(btn) {
+  btn?.classList.remove('spin');
+  void btn?.offsetWidth;
+  btn?.classList.add('spin');
+  await Promise.all([loadState(), loadDocker(), loadDocs(true), loadProjects()]);
+  if (state.filter === 'docs') wikiForceReload();
+  render(false);
+  loadHealth();
+}
+
+document.addEventListener('click', (e) => {
+  // Arquivos de texto abrem no leitor interno
+  const docLink = e.target.closest('a[data-doc]');
+  if (docLink && !e.ctrlKey && !e.metaKey && !e.shiftKey && TEXT_EXT.test(docLink.dataset.doc) && !docLink.closest('#docBody')) {
+    e.preventDefault();
+    return openDoc(docLink.dataset.doc);
+  }
+  const fileLink = e.target.closest('a[data-link]');
+  if (fileLink && !e.ctrlKey && !e.metaKey) {
+    const l = state.links.find((x) => x.id === Number(fileLink.dataset.link));
+    if (l?.type === 'file' && TEXT_EXT.test(l.url)) { e.preventDefault(); return openLink(l); }
+  }
+
+  const f = e.target.closest('[data-filter]');
+  if (f) { e.preventDefault(); closeMenu(); return setFilter(f.dataset.filter); }
+
+  const cmp = e.target.closest('[data-compose]');
+  if (cmp) { e.preventDefault(); return runCompose(cmp.dataset.dir, cmp.dataset.compose); }
+  const jb = e.target.closest('[data-job-dir]');
+  if (jb) {
+    const dir = jb.dataset.jobDir;
+    const name = state.projects.find((p) => p.path === dir)?.name || dir.split('/').pop();
+    return showJob(runningJobs.get(dir), `${name} · em execução`, dir);
+  }
+
+  const m = e.target.closest('[data-menu]');
+  if (m) {
+    e.preventDefault();
+    if (menuAnchor === m) return closeMenu();
+    const id = m.dataset.id;
+    if (m.dataset.menu === 'link') return linkMenu(m, Number(id));
+    if (m.dataset.menu === 'container') return containerMenu(m, id);
+    if (m.dataset.menu === 'project') return projectMenu(m, id);
+    if (m.dataset.menu === 'doc') return docMenu(m, id);
+    if (m.dataset.menu === 'cat') return catMenu(m, Number(id));
+    if (m.dataset.menu === 'compose') return composeMenu(m, id);
+    if (m.dataset.menu === 'source') return sourceMenu(m, Number(id));
+  }
+
+  const a = e.target.closest('[data-action]');
+  if (a) {
+    const act = a.dataset.action;
+    if (act === 'search') return openPalette();
+    if (act === 'theme') return toggleTheme();
+    if (act === 'new-link') return openLinkModal(null, a.dataset.cat ? { category_id: Number(a.dataset.cat) } : {});
+    if (act === 'manage-cats') return openCatModal();
+    if (act === 'refresh') return refreshAll(a);
+    if (act === 'add-project') return openProjectModal();
+    if (act === 'add-source') return openSourceModal();
+  }
+
+  if (!e.target.closest('#menu')) closeMenu();
+
+  // Fecha diálogos pelo botão [data-close] ou clique no fundo
+  if (e.target.closest('[data-close]')) e.target.closest('dialog')?.close();
+  else if (e.target instanceof HTMLDialogElement) e.target.close();
+});
+
+document.addEventListener('keydown', (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); return openPalette(); }
+  if (e.key === 'Escape') closeMenu();
+  if (typing || document.querySelector('dialog[open]')) return;
+  if (e.key === '/') { e.preventDefault(); openPalette(); }
+  if (e.key === 'n') { e.preventDefault(); openLinkModal(); }
+});
+
+window.addEventListener('resize', closeMenu);
+window.addEventListener('scroll', closeMenu, { passive: true });
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncThemeIcon);
+
+/* ------------------------------------------------------------------ */
+/* Inicialização                                                       */
+/* ------------------------------------------------------------------ */
+// Links diretos usados pela extensão do GNOME: #doc=/caminho/arquivo.md e #filter=docs
+function handleHash() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (!h.has('doc') && !h.has('filter')) return;
+  if (h.get('filter')) setFilter(h.get('filter'));
+  if (h.get('doc')) openDoc(h.get('doc'));
+  history.replaceState(null, '', location.pathname);
+}
+
+(async function init() {
+  hydrateIcons();
+  syncThemeIcon();
+  tickClock();
+  setInterval(tickClock, 1000);
+  try { state.filter = localStorage.getItem('painel.filter') || 'all'; } catch { /* sem storage */ }
+  try {
+    await Promise.all([loadState(), loadDocker(), loadDocs(), loadProjects()]);
+  } catch (e) {
+    $('#board').innerHTML = `<div class="card-wrap" style="opacity:1;animation:none"><div class="card"><div class="banner err">${icon('alert')}Servidor indisponível: ${esc(e.message)}</div></div></div>`;
+    return;
+  }
+  render(true);
+  loadHealth();
+  handleHash();
+  window.addEventListener('hashchange', handleHash);
+
+  // Docker a cada 10s (só com a aba visível), saúde dos links a cada 3 min, arquivos a cada 1 min
+  setInterval(async () => {
+    if (document.hidden) return;
+    await loadDocker();
+    render(false);
+  }, 10_000);
+  setInterval(() => { if (!document.hidden) loadHealth(); }, 180_000);
+  setInterval(async () => { if (!document.hidden) { await loadDocs(); render(false); } }, 60_000);
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden) return;
+    await loadDocker();
+    render(false);
+  });
+})();

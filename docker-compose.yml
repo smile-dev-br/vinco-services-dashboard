@@ -1,0 +1,24 @@
+services:
+  vinco:
+    build: .
+    container_name: vinco
+    restart: unless-stopped
+    ports:
+      # Interface + API na mesma porta. Por padrão só este computador acessa (127.0.0.1).
+      # Para usar pelo celular/rede, coloque VINCO_BIND=0.0.0.0 no .env.
+      - "${VINCO_BIND:-127.0.0.1}:${VINCO_PORT:-9081}:${VINCO_PORT:-9081}"
+    environment:
+      # Permite iniciar/parar/reiniciar containers e projetos pelo painel ("false" = só visualizar)
+      DOCKER_CONTROL: "${DOCKER_CONTROL:-true}"
+      PORT: "${VINCO_PORT:-9081}"
+      # Projetos compose que podem ser executados pelo painel (definido no arquivo .env)
+      PROJECTS_DIR: "${PROJECTS_DIR:-}"
+      # Raiz onde você pode cadastrar pastas de documentação (definido no arquivo .env)
+      DOCS_ROOT: "${DOCS_ROOT:-}"
+    volumes:
+      - ./data:/data                                    # banco SQLite (vinco.db)
+      - /var/run/docker.sock:/var/run/docker.sock       # leitura automática dos containers
+      - ${PROJECTS_DIR:-./data/sem-projetos}:${PROJECTS_DIR:-/sem-projetos}:ro   # seus projetos, no mesmo caminho do host
+      - ${DOCS_ROOT:-./data/sem-docs}:${DOCS_ROOT:-/sem-docs}:ro               # suas documentações, no mesmo caminho do host
+    labels:
+      dashboard.name: "Vinco"

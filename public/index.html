@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Vinco · Painel de Serviços</title>
+  <meta name="description" content="Seus links, projetos Docker e documentação em um só lugar.">
+  <meta name="theme-color" content="#FAFAFA" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1A1A1A" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    try { const t = localStorage.getItem('painel.theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+  </script>
+</head>
+<body>
+  <div class="app">
+    <!-- Barra lateral (desktop) -->
+    <aside class="sidebar" aria-label="Navegação">
+      <a class="brand" href="#" data-filter="all">
+        <img class="brand-mark" src="icon.svg" alt="" width="40" height="40">
+        <span class="brand-text">Vinco<small>painel de serviços</small></span>
+      </a>
+      <nav class="side-nav" id="sideNav"></nav>
+      <div class="side-foot">
+        <button class="side-item" type="button" data-action="manage-cats"><span data-icon="settings"></span>Categorias</button>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <!-- Barra superior -->
+      <header class="topbar">
+        <div class="top-stats" id="topStats">
+          <span class="stat"><span data-icon="server"></span><b id="statHost">local</b></span>
+          <span class="stat hide-sm"><span data-icon="box"></span>Docker <b id="statDocker">—</b></span>
+          <span class="stat"><span data-icon="play"></span><b id="statRunning">0</b>/<span id="statTotal">0</span></span>
+          <span class="stat hide-sm"><span data-icon="link"></span><b id="statLinks">0</b> links</span>
+          <span class="stat hide-sm"><span data-icon="clock"></span><b id="statClock" class="mono">--:--:--</b></span>
+          <span class="stat live" id="statLive"><i></i>Live</span>
+        </div>
+        <div class="top-actions">
+          <button class="search-btn" type="button" data-action="search" aria-label="Buscar">
+            <span data-icon="search"></span><span class="hide-sm">Buscar…</span><kbd class="hide-sm">Ctrl K</kbd>
+          </button>
+          <button class="icon-btn" type="button" data-action="theme" aria-label="Alternar tema"><span data-icon="moon"></span></button>
+          <button class="btn btn-primary hide-sm" type="button" data-action="new-link"><span data-icon="plus"></span>Novo link</button>
+        </div>
+      </header>
+
+      <main class="content" id="content">
+        <div class="page-head">
+          <h1><span data-icon="grid"></span><span id="pageTitle">Serviços</span></h1>
+          <div class="chips" id="chips" role="tablist"></div>
+          <button class="icon-btn" type="button" data-action="refresh" aria-label="Atualizar"><span data-icon="refresh"></span></button>
+        </div>
+
+        <section class="favorites" id="favorites" aria-label="Favoritos"></section>
+        <section class="board" id="board" aria-live="polite">
+          <div class="card-wrap"><div class="card skeleton"></div></div>
+          <div class="card-wrap"><div class="card skeleton"></div></div>
+          <div class="card-wrap"><div class="card skeleton"></div></div>
+        </section>
+
+        <!-- Documentação: pastas de um lado, wiki (Docsify) do outro -->
+        <section class="wiki" id="wiki" hidden>
+          <aside class="wiki-side" aria-label="Pastas de documentação">
+            <div class="wiki-side-head">
+              <span>Pastas</span>
+              <button type="button" class="icon-btn" data-action="add-source" title="Adicionar pasta" aria-label="Adicionar pasta de documentação"><span data-icon="plus"></span></button>
+            </div>
+            <ul class="wiki-sources" id="wikiSources"></ul>
+            <button type="button" class="wiki-add" data-action="add-source"><span data-icon="plus"></span>Adicionar pasta</button>
+          </aside>
+          <div class="wiki-main">
+            <div class="wiki-bar" id="wikiBar">
+              <button type="button" class="icon-btn wiki-back" id="wikiBack" aria-label="Voltar para as pastas"><span data-icon="up"></span></button>
+              <span class="mono-tile wiki-bar-tile"><span data-icon="book"></span></span>
+              <strong id="wikiTitle"></strong>
+              <span class="spacer"></span>
+              <a class="icon-btn" id="wikiOpenTab" target="_blank" rel="noopener" title="Abrir em nova aba" aria-label="Abrir em nova aba"><span data-icon="external"></span></a>
+            </div>
+            <iframe id="wikiFrame" class="wiki-frame" title="Documentação" allow="clipboard-write; fullscreen" hidden></iframe>
+            <div class="wiki-empty" id="wikiEmpty" hidden>
+              <span data-icon="book"></span>
+              <strong>Nenhuma pasta de documentação</strong>
+              <p>Escolha uma pasta e as regras. Ela abre aqui como uma wiki, com a árvore de arquivos e a busca.</p>
+              <button type="button" class="btn btn-primary" data-action="add-source"><span data-icon="plus"></span>Adicionar pasta</button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Navegação inferior (celular) -->
+  <nav class="bottom-nav" aria-label="Navegação rápida">
+    <button type="button" data-filter="all" class="active"><span data-icon="home"></span>Início</button>
+    <button type="button" data-filter="fav"><span data-icon="star"></span>Favoritos</button>
+    <button type="button" class="fab" data-action="new-link" aria-label="Novo link"><span data-icon="plus"></span></button>
+    <button type="button" data-filter="docker"><span data-icon="box"></span>Docker</button>
+    <button type="button" data-action="search"><span data-icon="search"></span>Buscar</button>
+  </nav>
+
+  <!-- Busca / paleta de comandos -->
+  <dialog class="palette" id="palette">
+    <div class="palette-box">
+      <label class="palette-input">
+        <span data-icon="search"></span>
+        <input id="paletteInput" type="search" placeholder="Buscar links, containers, documentos…" autocomplete="off" enterkeyhint="go">
+        <button type="button" class="icon-btn" data-close aria-label="Fechar"><span data-icon="x"></span></button>
+      </label>
+      <ul class="palette-list" id="paletteList" role="listbox"></ul>
+      <div class="palette-foot hide-sm"><kbd>↑</kbd><kbd>↓</kbd> navegar <kbd>Enter</kbd> abrir <kbd>Esc</kbd> fechar</div>
+    </div>
+  </dialog>
+
+  <!-- Formulário de link -->
+  <dialog class="modal" id="linkModal">
+    <form method="dialog" class="modal-box" id="linkForm" novalidate>
+      <header class="modal-head">
+        <h2 id="linkModalTitle">Novo link</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Fechar"><span data-icon="x"></span></button>
+      </header>
+      <div class="modal-body">
+        <div class="field">
+          <label for="fName">Nome</label>
+          <input id="fName" name="name" required maxlength="120" placeholder="Ex: Teams">
+        </div>
+        <div class="field">
+          <label for="fUrl">Endereço</label>
+          <input id="fUrl" name="url" required maxlength="2000" placeholder="https://…, :3000 ou /caminho/do/arquivo.md" inputmode="url" autocapitalize="off" spellcheck="false">
+          <small class="hint">Comece com <code>:porta</code> para apontar para esta máquina (ex: <code>:5678</code>).</small>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="fCat">Categoria</label>
+            <select id="fCat" name="category_id" required></select>
+          </div>
+          <div class="field">
+            <label for="fType">Tipo</label>
+            <select id="fType" name="type">
+              <option value="url">Site / sistema</option>
+              <option value="doc">Documentação</option>
+              <option value="docker">Projeto Docker</option>
+              <option value="file">Arquivo local</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="fDesc">Descrição <span class="opt">opcional</span></label>
+          <input id="fDesc" name="description" maxlength="300" placeholder="Para que serve">
+        </div>
+        <label class="check"><input type="checkbox" name="pinned" id="fPinned"><span class="box"></span>Mostrar nos favoritos</label>
+        <p class="form-error" id="linkError" role="alert"></p>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn btn-danger-ghost" id="linkDelete" hidden><span data-icon="trash"></span>Excluir</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+        <button type="submit" class="btn btn-primary" value="save">Salvar</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Categorias -->
+  <dialog class="modal" id="catModal">
+    <div class="modal-box">
+      <header class="modal-head">
+        <h2>Categorias</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Fechar"><span data-icon="x"></span></button>
+      </header>
+      <div class="modal-body">
+        <ul class="cat-list" id="catList"></ul>
+        <form class="cat-form" id="catForm" novalidate>
+          <input type="hidden" name="id">
+          <div class="field">
+            <label for="cName" id="catFormTitle">Nova categoria</label>
+            <input id="cName" name="name" maxlength="60" placeholder="Ex: Financeiro" required>
+          </div>
+          <div class="field">
+            <label>Ícone</label>
+            <div class="picker" id="iconPicker"></div>
+          </div>
+          <div class="field">
+            <label>Cor</label>
+            <div class="picker" id="colorPicker"></div>
+          </div>
+          <p class="form-error" id="catError" role="alert"></p>
+          <div class="cat-form-actions">
+            <button type="button" class="btn btn-ghost" id="catCancel" hidden>Cancelar edição</button>
+            <button type="submit" class="btn btn-primary" id="catSubmit"><span data-icon="plus"></span>Adicionar</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Projetos docker compose -->
+  <dialog class="modal modal-wide" id="projModal">
+    <form class="modal-box" id="projForm" novalidate>
+      <header class="modal-head">
+        <h2>Adicionar projeto Docker</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Fechar"><span data-icon="x"></span></button>
+      </header>
+      <div class="modal-body">
+        <div class="field">
+          <label for="pPath">Caminho da pasta ou do docker-compose.yml</label>
+          <input id="pPath" name="path" class="mono" required autocapitalize="off" spellcheck="false" placeholder="/home/usuario/projetos/meu-projeto">
+          <small class="hint" id="projRootHint"></small>
+        </div>
+        <div class="field">
+          <label for="pName">Nome no painel <span class="opt">opcional</span></label>
+          <input id="pName" name="name" maxlength="80" placeholder="Usa o nome da pasta se ficar vazio">
+        </div>
+        <p class="form-error" id="projError" role="alert"></p>
+        <div class="discover-head">
+          <span>Encontrados na pasta de projetos</span>
+          <input type="search" id="projFilter" placeholder="Filtrar…" autocomplete="off">
+        </div>
+        <ul class="discover" id="projDiscover"><li class="p-empty">Procurando…</li></ul>
+      </div>
+      <footer class="modal-foot">
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+        <button type="submit" class="btn btn-primary"><span data-icon="plus"></span>Adicionar</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Nomes amigáveis -->
+  <dialog class="modal" id="namesModal">
+    <form class="modal-box" id="namesForm" novalidate>
+      <header class="modal-head">
+        <h2>Nomes amigáveis</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Fechar"><span data-icon="x"></span></button>
+      </header>
+      <div class="modal-body">
+        <p class="hint mono" id="nmTech"></p>
+        <div id="namesProject">
+          <div class="field">
+            <label for="nmName">Nome do projeto</label>
+            <input id="nmName" name="pname" maxlength="80">
+          </div>
+          <div class="field">
+            <label for="nmDesc">Descrição <span class="opt">opcional, aparece no lugar do caminho</span></label>
+            <input id="nmDesc" name="pdesc" maxlength="200" placeholder="Ex: API de pedidos da loja">
+          </div>
+        </div>
+        <div class="side-label" id="namesContainersLabel" style="padding-left:0">Containers <span class="opt">(vazio = nome automático)</span></div>
+        <div id="namesList"></div>
+        <p class="form-error" id="namesError" role="alert"></p>
+      </div>
+      <footer class="modal-foot">
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+        <button type="submit" class="btn btn-primary">Salvar</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Fontes de documentação -->
+  <dialog class="modal modal-wide" id="srcModal">
+    <form class="modal-box" id="srcForm" novalidate>
+      <header class="modal-head">
+        <h2 id="srcTitle">Adicionar documentação</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Fechar"><span data-icon="x"></span></button>
+      </header>
+      <div class="modal-body">
+        <div class="field">
+          <label for="sPath">Pasta ou arquivo</label>
+          <div class="input-group">
+            <input id="sPath" name="path" class="mono" required autocapitalize="off" spellcheck="false" placeholder="/home/usuario/Documentos/manuais">
+            <button type="button" class="btn btn-ghost" id="srcBrowseBtn"><span data-icon="folder"></span><span class="hide-sm">Procurar</span></button>
+          </div>
+          <small class="hint" id="srcRootHint"></small>
+        </div>
+        <div class="browser" id="srcBrowser" hidden>
+          <div class="browser-head"><button type="button" class="icon-btn" id="srcUp" aria-label="Pasta acima"><span data-icon="up"></span></button><span class="mono" id="srcCwd"></span><button type="button" class="btn btn-primary quick" id="srcPick">Usar esta pasta</button></div>
+          <ul class="discover" id="srcDirs"></ul>
+        </div>
+        <div class="field">
+          <label for="sName">Nome no painel <span class="opt">opcional</span></label>
+          <input id="sName" name="name" maxlength="80" placeholder="Usa o nome da pasta se ficar vazio">
+        </div>
+
+        <fieldset class="rules">
+          <legend>Regras</legend>
+          <div class="field">
+            <label>Tipos de arquivo</label>
+            <div class="ext-chips" id="srcExts"></div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label class="check"><input type="checkbox" name="recursive" id="sRecursive" checked><span class="box"></span>Entrar nas subpastas</label>
+            </div>
+            <div class="field">
+              <label for="sDepth">Profundidade máxima</label>
+              <input id="sDepth" name="max_depth" type="number" min="0" max="20" value="5" inputmode="numeric">
+            </div>
+          </div>
+          <div class="field">
+            <label for="sExclude">Ignorar <span class="opt">nomes ou padrões, separados por vírgula</span></label>
+            <input id="sExclude" name="exclude" class="mono" placeholder="privado, rascunhos, *backup*, projetos/antigo" autocapitalize="off" spellcheck="false">
+            <small class="hint">Um nome ignora qualquer pasta/arquivo com esse nome. Com <code>/</code>, vale o caminho a partir da pasta. <code>*</code> é coringa.</small>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="sSort">Ordenar por</label>
+              <select id="sSort" name="sort">
+                <option value="recent">Modificados recentemente</option>
+                <option value="name">Nome / pasta</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="sShow">Itens visíveis no card</label>
+              <input id="sShow" name="show" type="number" min="3" max="200" value="15" inputmode="numeric">
+            </div>
+          </div>
+        </fieldset>
+
+        <div class="preview" id="srcPreview">
+          <button type="button" class="btn btn-ghost quick" id="srcTest"><span data-icon="search"></span>Testar regras</button>
+          <span id="srcPreviewText" class="hint">Veja quantos arquivos entram antes de salvar.</span>
+          <ul class="preview-list mono" id="srcPreviewList"></ul>
+        </div>
+        <p class="form-error" id="srcError" role="alert"></p>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn btn-danger-ghost" id="srcDelete" hidden><span data-icon="trash"></span>Remover</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+        <button type="submit" class="btn btn-primary" id="srcSubmit">Salvar</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Saída de comandos (docker compose) -->
+  <dialog class="modal modal-wide" id="jobModal">
+    <div class="modal-box">
+      <header class="modal-head">
+        <span class="dot" id="jobDot"></span>
+        <h2 id="jobTitle">compose</h2>
+        <button type="button" class="icon-btn" id="jobCopy" aria-label="Copiar saída"><span data-icon="copy"></span></button>
+        <button type="button" class="icon-btn" data-close aria-label="Fechar"><span data-icon="x"></span></button>
+      </header>
+      <pre class="job-output" id="jobOutput"></pre>
+    </div>
+  </dialog>
+
+  <!-- Leitor de documentos -->
+  <dialog class="modal modal-wide" id="docModal">
+    <div class="modal-box">
+      <header class="modal-head">
+        <h2 id="docTitle" class="mono">documento</h2>
+        <a class="icon-btn" id="docRaw" target="_blank" rel="noopener" aria-label="Abrir arquivo"><span data-icon="external"></span></a>
+        <button type="button" class="icon-btn" data-close aria-label="Fechar"><span data-icon="x"></span></button>
+      </header>
+      <article class="modal-body doc-body" id="docBody"></article>
+    </div>
+  </dialog>
+
+  <!-- Menu de ações -->
+  <div class="menu" id="menu" role="menu" hidden></div>
+  <div class="scrim" id="scrim" hidden></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="icons.js"></script>
+  <script src="markdown.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

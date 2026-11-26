@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Vinco: papel coral com o canto dobrado e um V em dois planos (o vinco da dobra) -->
+  <path d="M0 0h46l18 18v46H0Z" fill="#FF6B6B"/>
+  <path d="M46 0v18h18Z" fill="#FFB0A8"/>
+  <path d="M46 18h18l-3 3H46Z" fill="#E25555" opacity=".55"/>
+  <path d="M12 17h10l10 22v14Z" fill="#1A1A1A"/>
+  <path d="M52 17H42L32 39v14Z" fill="#4A4A4A"/>
+</svg>
