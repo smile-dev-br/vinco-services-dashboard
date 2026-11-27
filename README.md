@@ -56,6 +56,26 @@ If you don't have Docker yet:
 
 ## 2. Install in 5 minutes
 
+### Quick way: one command
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/smile-dev-br/vinco-services-dashboard/main/install.sh | bash
+```
+
+The installer:
+
+1. checks what is missing (Docker, Docker Compose, Docker permission) and tells you how to fix it;
+2. downloads Vinco to `~/vinco`;
+3. asks for the port, whether your phone may access it, your projects folder, your docs folder and whether the panel may control containers (Enter accepts the suggestion; the questions are in Portuguese);
+4. starts the panel and waits for it to answer;
+5. on GNOME, offers the icon next to the clock and the desktop app.
+
+**To update**, run the same command again: it updates the code and keeps your settings and data. To answer the questions again, put `VINCO_RECONFIGURE=1` before `bash`; to install somewhere else, `VINCO_DIR=/other/folder`.
+
+Works on Linux and macOS. **On Windows**, run it inside **WSL** (Ubuntu) with Docker Desktop running.
+
+Prefer doing it by hand? Follow the steps below.
+
 ### Step 1: download the project
 
 ```bash
@@ -174,13 +194,14 @@ When the same system has several addresses (local, staging, production), you can
 
 The group's **⋮** lets you edit each link (**Editar**), pin or unpin the group, add another link (**Adicionar ao grupo**) or ungroup them (**Desfazer grupo**). Search still lists the links one by one.
 
-### Categories
+### Settings
 
-Click **Categorias** at the bottom of the left menu to:
+Click **Configurações** at the bottom of the left menu (on a phone, the gear at the top). It looks like the documentation screen: sections on one side, content on the other.
 
-- create a category, choosing a name, an icon and a color;
-- reorder categories with the arrows;
-- edit or delete a category. Deleting a category also deletes its links.
+- **Salvar e restaurar** (save and restore): **Baixar cópia** downloads a `.vinco` file (YAML text) with everything: categories, links (with groups and favorites), Docker projects, friendly names, documentation folders, plus the theme and screen open on this device. To restore, pick the file: Vinco shows what is in it and asks whether to **Substituir tudo** (replace everything) or **Mesclar** (merge: only add what is missing). Projects and documentation folders keep their full path; on another machine they are imported but only work if that path exists there. Folders outside that machine's documentation root (`DOCS_ROOT`) are not imported. In the desktop app the file goes to your **Downloads** folder.
+- **Categorias**: create (name, icon and color), edit, delete (also deletes its links) and drag to reorder.
+- **Organizador** (organizer): every link in a tree, like a browser's bookmark manager. Categories are folders and groups are subfolders. Drag links and groups between categories, drop a link on a group to join it, drag it out to leave, and drag folders to reorder categories.
+- **Plugins**: coming soon.
 
 Clicking a category in the left menu shows only its links, as large tiles.
 
@@ -404,12 +425,12 @@ Changed `VINCO_PORT`? Also change `BASE` at the top of `gnome-extension/vinco@vi
 
 | I want to… | Run this inside the project folder |
 |---|---|
-| Update to the latest version | `git pull && docker compose up -d --build` |
+| Update to the latest version | run the installer again, or `git pull && docker compose up -d --build` |
 | Stop the panel | `docker compose stop` |
 | Start it again | `docker compose start` |
 | See its logs | `docker compose logs -f` |
-| Back up my links, names and rules | copy the file `data/vinco.db` (all your data is in this file) |
-| Restore a backup | stop the panel, put `vinco.db` back in `data/`, start it again |
+| Back up | **Configurações → Salvar e restaurar → Baixar cópia** (`.vinco` file), or copy `data/vinco.db` |
+| Restore a backup | **Configurações → Salvar e restaurar**, or stop the panel, put `vinco.db` back in `data/`, start it again |
 | Remove the panel | `docker compose down`, then delete the project folder |
 
 To remove the GNOME extras:

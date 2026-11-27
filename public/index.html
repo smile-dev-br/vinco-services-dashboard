@@ -28,7 +28,7 @@
       </a>
       <nav class="side-nav" id="sideNav"></nav>
       <div class="side-foot">
-        <button class="side-item" type="button" data-action="manage-cats"><span data-icon="settings"></span>Categorias</button>
+        <button class="side-item" type="button" data-filter="settings" id="sideSettings"><span data-icon="settings"></span>Configurações</button>
       </div>
     </aside>
 
@@ -47,6 +47,7 @@
           <button class="search-btn" type="button" data-action="search" aria-label="Buscar">
             <span data-icon="search"></span><span class="hide-sm">Buscar…</span><kbd class="hide-sm">Ctrl K</kbd>
           </button>
+          <button class="icon-btn show-sm" type="button" data-filter="settings" aria-label="Configurações"><span data-icon="settings"></span></button>
           <button class="icon-btn" type="button" data-action="theme" aria-label="Alternar tema"><span data-icon="moon"></span></button>
           <button class="btn btn-primary hide-sm" type="button" data-action="new-link"><span data-icon="plus"></span>Novo link</button>
         </div>
@@ -87,6 +88,21 @@
               <p>Escolha uma pasta e as regras. Ela abre aqui como uma wiki, com a árvore de arquivos e a busca.</p>
               <button type="button" class="btn btn-primary" data-action="add-source"><span data-icon="plus"></span>Adicionar pasta</button>
             </div>
+          </div>
+        </section>
+
+        <!-- Configurações: seções de um lado, conteúdo do outro (mesmo layout da documentação) -->
+        <section class="wiki settings" id="settings" hidden>
+          <aside class="wiki-side" aria-label="Seções das configurações">
+            <ul class="wiki-sources" id="setNav"></ul>
+          </aside>
+          <div class="wiki-main">
+            <div class="wiki-bar">
+              <button type="button" class="icon-btn wiki-back" id="setBack" aria-label="Voltar para as seções"><span data-icon="up"></span></button>
+              <span class="mono-tile wiki-bar-tile" id="setTile"></span>
+              <strong id="setTitle"></strong>
+            </div>
+            <div class="set-body" id="setBody"></div>
           </div>
         </section>
       </main>
@@ -176,36 +192,17 @@
   </dialog>
 
   <!-- Categorias -->
-  <dialog class="modal" id="catModal">
-    <div class="modal-box">
-      <header class="modal-head">
-        <h2>Categorias</h2>
-        <button type="button" class="icon-btn" data-close aria-label="Fechar"><span data-icon="x"></span></button>
-      </header>
-      <div class="modal-body">
-        <ul class="cat-list" id="catList"></ul>
-        <form class="cat-form" id="catForm" novalidate>
-          <input type="hidden" name="id">
-          <div class="field">
-            <label for="cName" id="catFormTitle">Nova categoria</label>
-            <input id="cName" name="name" maxlength="60" placeholder="Ex: Financeiro" required>
-          </div>
-          <div class="field">
-            <label>Ícone</label>
-            <div class="picker" id="iconPicker"></div>
-          </div>
-          <div class="field">
-            <label>Cor</label>
-            <div class="picker" id="colorPicker"></div>
-          </div>
-          <p class="form-error" id="catError" role="alert"></p>
-          <div class="cat-form-actions">
-            <button type="button" class="btn btn-ghost" id="catCancel" hidden>Cancelar edição</button>
-            <button type="submit" class="btn btn-primary" id="catSubmit"><span data-icon="plus"></span>Adicionar</button>
-          </div>
-        </form>
-      </div>
-    </div>
+  <!-- Confirmação (no lugar do confirm() do navegador) -->
+  <dialog class="modal modal-confirm" id="confirmModal">
+    <form method="dialog" class="modal-box">
+      <header class="modal-head"><h2 id="confirmTitle"></h2></header>
+      <div class="modal-body"><p class="confirm-text" id="confirmText"></p></div>
+      <footer class="modal-foot">
+        <span class="spacer"></span>
+        <button type="submit" value="cancel" class="btn btn-ghost" id="confirmCancel">Cancelar</button>
+        <button type="submit" value="ok" class="btn btn-danger" id="confirmOk">Confirmar</button>
+      </footer>
+    </form>
   </dialog>
 
   <!-- Projetos docker compose -->

@@ -218,9 +218,16 @@ function render(animate = true) {
   renderStats();
   renderChips();
   const isDocs = state.filter === 'docs';
+  const isSettings = state.filter === 'settings';
   $('#wiki').hidden = !isDocs;
-  $('#board').hidden = isDocs;
-  $('#favorites').hidden = isDocs;
+  $('#settings').hidden = !isSettings;
+  $('#board').hidden = isDocs || isSettings;
+  $('#favorites').hidden = isDocs || isSettings;
+  if (isSettings) {
+    renderSettings();
+    lastSignature = '';
+    return;
+  }
   if (isDocs) {
     wikiRender();
     lastSignature = '';
@@ -268,13 +275,14 @@ function renderNav() {
     item('docs', icon('book'), 'Documentação', `<span class="count">${state.docs.length}</span>`),
   ].join('');
   $$('.bottom-nav [data-filter]').forEach((b) => b.classList.toggle('active', b.dataset.filter === f));
+  $('#sideSettings').classList.toggle('active', f === 'settings');
 }
 
 function renderChips() {
   const f = state.filter;
   const chip = (filter, label) => `<button type="button" class="chip${f === filter ? ' active' : ''}" data-filter="${filter}" role="tab" aria-selected="${f === filter}">${esc(label)}</button>`;
   $('#chips').innerHTML = [chip('all', 'Tudo'), chip('fav', 'Favoritos'), ...state.categories.map((c) => chip(`cat:${c.id}`, c.name)), chip('docker', 'Docker'), chip('docs', 'Docs')].join('');
-  const titles = { all: 'Serviços', fav: 'Favoritos', docker: 'Docker', docs: 'Documentação' };
+  const titles = { all: 'Serviços', fav: 'Favoritos', docker: 'Docker', docs: 'Documentação', settings: 'Configurações' };
   $('#pageTitle').textContent = titles[f] || catOf(Number(f.slice(4)))?.name || 'Serviços';
 }
 
@@ -831,8 +839,8 @@ function catMenu(anchor, id) {
   if (!c) return;
   openMenu(anchor, c.name, [
     { icon: 'plus', label: 'Adicionar link', run: () => openLinkModal(null, { category_id: c.id }) },
-    { icon: 'edit', label: 'Editar categoria', run: () => openCatModal(c) },
-    { icon: 'settings', label: 'Gerenciar categorias', run: () => openCatModal() },
+    { icon: 'edit', label: 'Editar categoria', run: () => openSettings('cats', c) },
+    { icon: 'settings', label: 'Gerenciar categorias', run: () => openSettings('cats') },
   ]);
 }
 
@@ -869,8 +877,25 @@ async function moveLink(l, dir) {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+// Confirmação em modal próprio. O confirm() do navegador escurece a página inteira no app de janela
+// (fica uma tela cinza) e não segue o visual do painel.
+function askConfirm({ title, text = '', ok = 'Confirmar', danger = true }) {
+  const dlg = $('#confirmModal');
+  $('#confirmTitle').textContent = title;
+  $('#confirmText').textContent = text;
+  $('#confirmText').hidden = !text;
+  const btn = $('#confirmOk');
+  btn.textContent = ok;
+  btn.className = `btn ${danger ? 'btn-danger' : 'btn-primary'}`;
+  dlg.returnValue = '';
+  dlg.showModal();
+  // Foco no Cancelar: Enter sem querer não apaga nada
+  setTimeout(() => $('#confirmCancel').focus(), 30);
+  return new Promise((resolve) => dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true }));
+}
+
 async function deleteLink(l) {
-  if (!confirm(`Excluir o link "${l.name}"?`)) return;
+  if (!(await askConfirm({ title: `Excluir o link "${l.name}"?`, ok: 'Excluir' }))) return;
   try {
     await api(`/api/links/${l.id}`, { method: 'DELETE' });
     await loadState();
@@ -881,7 +906,7 @@ async function deleteLink(l) {
 
 async function dockerAction(c, action) {
   const verbs = { restart: 'Reiniciando', stop: 'Parando', start: 'Iniciando' };
-  if (action === 'stop' && !confirm(`Parar o container "${c.name}"?`)) return;
+  if (action === 'stop' && !(await askConfirm({ title: `Parar o container "${c.name}"?`, ok: 'Parar' }))) return;
   toast(`${verbs[action]} ${c.name}…`);
   try {
     await api(`/api/docker/${c.id}/${action}`, { method: 'POST' });
@@ -893,7 +918,7 @@ async function dockerAction(c, action) {
 
 async function bulkDocker(list, action, project) {
   const verbs = { restart: 'Reiniciar', stop: 'Parar', start: 'Iniciar' };
-  if (!confirm(`${verbs[action]} ${list.length} container(s) do projeto "${project}"?`)) return;
+  if (!(await askConfirm({ title: `${verbs[action]} ${list.length} container(s) de "${project}"?`, ok: verbs[action], danger: action === 'stop' }))) return;
   toast(`${verbs[action]}: ${project}…`);
   const results = await Promise.allSettled(list.map((c) => api(`/api/docker/${c.id}/${action}`, { method: 'POST' })));
   const failed = results.filter((r) => r.status === 'rejected').length;
@@ -944,11 +969,11 @@ function composeMenu(anchor, dir) {
 async function runCompose(dir, action) {
   const name = state.projects.find((p) => p.path === dir)?.name
     || prettify(state.docker?.containers.find((c) => c.workdir === dir)?.project || dir.split('/').pop());
-  const confirmMsg = {
-    stop: `Parar os containers de "${name}"?`,
-    down: `Derrubar "${name}"? Os containers e redes do projeto serão removidos (volumes nomeados são mantidos).`,
+  const ask = {
+    stop: { title: `Parar "${name}"?`, text: 'Os containers do projeto param, mas continuam existindo.', ok: 'Parar' },
+    down: { title: `Derrubar "${name}"?`, text: 'Os containers e as redes do projeto serão removidos. Os volumes nomeados são mantidos.', ok: 'Derrubar' },
   }[action];
-  if (confirmMsg && !confirm(confirmMsg)) return;
+  if (ask && !(await askConfirm(ask))) return;
   try {
     const { job } = await api('/api/compose/run', { method: 'POST', body: { path: dir, action } });
     if (action !== 'logs') runningJobs.set(dir, job);
@@ -1060,7 +1085,7 @@ async function addProject(path, name, btn) {
 }
 
 async function removeProject(p) {
-  if (!confirm(`Remover "${p.name}" do painel? Os containers não são afetados.`)) return;
+  if (!(await askConfirm({ title: `Remover "${p.name}" do painel?`, text: 'Os containers não são afetados.', ok: 'Remover' }))) return;
   try {
     await api(`/api/projects/${p.id}`, { method: 'DELETE' });
     await loadProjects();
@@ -1264,7 +1289,7 @@ $('#srcForm').addEventListener('submit', async (e) => {
 });
 
 async function removeSource(src) {
-  if (!confirm(`Remover "${src.name}" do painel? Os arquivos não são apagados.`)) return false;
+  if (!(await askConfirm({ title: `Remover "${src.name}" do painel?`, text: 'Os arquivos não são apagados.', ok: 'Remover' }))) return false;
   try {
     await api(`/api/docsources/${src.id}`, { method: 'DELETE' });
     await loadDocs();
@@ -1379,7 +1404,7 @@ function openLinkModal(link = null, preset = {}) {
   $('#fCat').innerHTML = state.categories.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
   if (!state.categories.length) {
     toast('Crie uma categoria primeiro', 'err');
-    return openCatModal();
+    return openSettings('cats');
   }
   const v = link || preset;
   const currentCat = state.filter.startsWith('cat:') ? Number(state.filter.slice(4)) : null;
@@ -1451,7 +1476,7 @@ $('#linkForm').addEventListener('submit', async (e) => {
 $('#linkDelete').addEventListener('click', async () => {
   if (!editingLink) return;
   const l = editingLink;
-  if (!confirm(`Excluir o link "${l.name}"?`)) return;
+  if (!(await askConfirm({ title: `Excluir o link "${l.name}"?`, ok: 'Excluir' }))) return;
   try {
     await api(`/api/links/${l.id}`, { method: 'DELETE' });
     $('#linkModal').close();
@@ -1462,30 +1487,179 @@ $('#linkDelete').addEventListener('click', async () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* Categorias                                                          */
+/* Configurações (salvar/restaurar, categorias, organizador, plugins)  */
 /* ------------------------------------------------------------------ */
+const SETTINGS = [
+  { id: 'backup', icon: 'download', name: 'Salvar e restaurar', sub: () => 'Arquivo .vinco', color: 'sky' },
+  { id: 'cats', icon: 'folder', name: 'Categorias', sub: () => `${state.categories.length} ${state.categories.length === 1 ? 'categoria' : 'categorias'}`, color: 'crease' },
+  { id: 'tree', icon: 'tree', name: 'Organizador', sub: () => `${state.links.length} links em árvore`, color: 'sage' },
+  { id: 'plugins', icon: 'plug', name: 'Plugins', sub: () => 'Em breve', color: 'fold' },
+];
+const settings = { section: 'backup', reading: false, sig: '', treeClosed: new Set() };
+try { settings.section = localStorage.getItem('painel.settings') || 'backup'; } catch { /* sem storage */ }
+if (!SETTINGS.some((x) => x.id === settings.section)) settings.section = 'backup';
+let restoreText = '';
+let restoreSummary = null;
+
+function openSettings(section, editCat = null) {
+  settings.section = section;
+  settings.reading = true;
+  try { localStorage.setItem('painel.settings', section); } catch { /* sem storage */ }
+  settings.sig = '';
+  if (state.filter !== 'settings') setFilter('settings'); else renderSettings();
+  if (section === 'cats') resetCatForm(editCat);
+}
+
+// Redesenha só quando algo que aparece na tela mudou: a atualização automática (a cada 10 s)
+// não pode apagar o que está sendo digitado num formulário
+function renderSettings() {
+  const sec = SETTINGS.find((x) => x.id === settings.section) || SETTINGS[0];
+  $('#setNav').innerHTML = SETTINGS.map((x) => `<li class="wsrc${x.id === sec.id ? ' active' : ''}">
+      <button type="button" class="wsrc-main" data-set-sec="${x.id}">
+        <span class="mono-tile" style="${tileStyle(x.color)}">${icon(x.icon)}</span>
+        <span class="row-text"><span class="row-name"><span>${esc(x.name)}</span></span><span class="row-sub">${esc(x.sub())}</span></span>
+      </button>
+    </li>`).join('');
+  $('#settings').classList.toggle('reading', settings.reading);
+  const sig = JSON.stringify([sec.id, state.categories, state.links, [...settings.treeClosed], restoreSummary]);
+  if (sig === settings.sig) return;
+  settings.sig = sig;
+  $('#setTile').style.cssText = tileStyle(sec.color);
+  $('#setTile').innerHTML = icon(sec.icon);
+  $('#setTitle').textContent = sec.name;
+  const body = $('#setBody');
+  if (sec.id === 'backup') body.innerHTML = backupPanel();
+  else if (sec.id === 'cats') { body.innerHTML = catsPanel(); renderCatList(); resetCatForm(catDraft.id ? catOf(catDraft.id) : null, false); }
+  else if (sec.id === 'tree') body.innerHTML = treePanel();
+  else body.innerHTML = `<div class="set-panel"><div class="set-soon">${icon('plug')}<strong>Plugins</strong><p>Ferramentas extras para o Vinco vão aparecer aqui.</p></div></div>`;
+}
+
+$('#setBack').addEventListener('click', () => { settings.reading = false; renderSettings(); });
+
+/* ---------- Salvar e restaurar ---------- */
+function backupPanel() {
+  let theme = '';
+  try { theme = localStorage.getItem('painel.theme') || ''; } catch { /* sem storage */ }
+  const href = `/api/backup?theme=${encodeURIComponent(theme)}&filter=${encodeURIComponent(state.homeFilter || 'all')}`;
+  return `<div class="set-panel">
+    <section class="set-card">
+      <h3>${icon('download')}Salvar</h3>
+      <p>Baixa um arquivo <code>.vinco</code> com tudo do painel: categorias, links (com grupos e favoritos), projetos Docker, nomes amigáveis, pastas de documentação e as preferências deste aparelho (tema e tela aberta).</p>
+      <a class="btn btn-primary" href="${esc(href)}" download data-backup-download>${icon('download')}Baixar cópia</a>
+    </section>
+    <section class="set-card">
+      <h3>${icon('upload')}Restaurar</h3>
+      <p>Escolha um arquivo <code>.vinco</code>. Antes de mudar qualquer coisa, o Vinco mostra o que tem nele e pergunta se é para substituir tudo ou mesclar com o que já existe.</p>
+      <label class="btn btn-ghost file-btn">${icon('upload')}Escolher arquivo…<input type="file" id="restoreFile" accept=".vinco,.yaml,.yml,text/yaml" hidden></label>
+      ${restoreSummary ? restorePreview(restoreSummary) : ''}
+    </section>
+  </div>`;
+}
+
+function restorePreview(r) {
+  const when = r.exported_at ? new Date(r.exported_at) : null;
+  const n = (v, one, many) => `<b>${v}</b> ${v === 1 ? one : many}`;
+  const list = (title, items, cls) => (items.length ? `<div class="restore-note ${cls}">${icon('alert')}<div><strong>${title}</strong><ul>${items.map((x) => `<li class="mono">${esc(x)}</li>`).join('')}</ul></div></div>` : '');
+  return `<div class="restore-box">
+    <p class="restore-head">${icon('filetext')}Arquivo ${when && !Number.isNaN(+when) ? `de ${when.toLocaleString('pt-BR')}` : 'escolhido'}</p>
+    <ul class="restore-counts">
+      <li>${n(r.categories, 'categoria', 'categorias')}</li>
+      <li>${n(r.links, 'link', 'links')}</li>
+      <li>${n(r.projects, 'projeto Docker', 'projetos Docker')}</li>
+      <li>${n(r.service_names, 'nome amigável', 'nomes amigáveis')}</li>
+      <li>${n(r.doc_sources, 'pasta de documentação', 'pastas de documentação')}</li>
+      ${r.prefs?.theme ? `<li>tema <b>${r.prefs.theme === 'dark' ? 'escuro' : 'claro'}</b></li>` : ''}
+    </ul>
+    ${list('Caminhos que não existem nesta máquina: entram no painel, mas só funcionam onde o caminho existir.', r.missing, 'warn')}
+    ${list('Pastas de documentação fora da pasta de documentação desta máquina: não serão importadas.', r.ignored, 'err')}
+    <p class="restore-ask">Como restaurar?</p>
+    <div class="restore-actions">
+      <button type="button" class="btn btn-ghost" data-restore="cancel">Cancelar</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-ghost" data-restore="merge" title="Adiciona o que não existe e mantém o que já está no painel">Mesclar</button>
+      <button type="button" class="btn btn-danger" data-restore="replace" title="O painel fica igual ao arquivo">Substituir tudo</button>
+    </div>
+  </div>`;
+}
+
+document.addEventListener('change', async (e) => {
+  if (e.target.id !== 'restoreFile') return;
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    restoreText = await file.text();
+    restoreSummary = await api('/api/backup/preview', { method: 'POST', body: { text: restoreText } });
+    renderSettings();
+  } catch (err) { restoreText = ''; restoreSummary = null; toast(err.message, 'err'); }
+});
+
+async function runRestore(mode) {
+  if (mode === 'cancel') { restoreText = ''; restoreSummary = null; return renderSettings(); }
+  if (mode === 'replace' && !(await askConfirm({
+    title: 'Substituir tudo pelo arquivo?',
+    text: 'Categorias, links, projetos, nomes amigáveis e pastas de documentação do painel serão trocados pelos do arquivo. Dica: baixe uma cópia antes.',
+    ok: 'Substituir tudo',
+  }))) return;
+  try {
+    const r = await api('/api/backup/restore', { method: 'POST', body: { text: restoreText, mode } });
+    // Preferências do aparelho que vieram no arquivo
+    if (r.prefs?.theme) {
+      try { localStorage.setItem('painel.theme', r.prefs.theme); } catch { /* sem storage */ }
+      document.documentElement.dataset.theme = r.prefs.theme;
+      syncThemeIcon();
+    }
+    if (r.prefs?.filter && r.prefs.filter !== 'settings') state.homeFilter = r.prefs.filter;
+    restoreText = '';
+    restoreSummary = null;
+    await Promise.all([loadState(), loadDocs(true), loadProjects(), loadDocker()]);
+    wikiForceReload();
+    render(false);
+    const a = r.added;
+    toast(`Restaurado: ${a.categories} categoria(s), ${a.links} link(s), ${a.projects} projeto(s), ${a.doc_sources} pasta(s)`);
+    loadHealth();
+  } catch (err) { toast(err.message, 'err'); }
+}
+
+/* ---------- Categorias (antes era um modal) ---------- */
 const catDraft = { id: null, icon: 'folder', color: 'coral' };
 
-function openCatModal(edit = null) {
-  renderCatList();
-  resetCatForm(edit);
-  if (!$('#catModal').open) $('#catModal').showModal();
+function catsPanel() {
+  return `<div class="set-panel">
+    <p class="set-intro">Arraste para mudar a ordem. Excluir uma categoria exclui os links dela.</p>
+    <ul class="cat-list" id="catList" data-sort-list="cats"></ul>
+    <form class="cat-form" id="catForm" novalidate>
+      <div class="field">
+        <label for="cName" id="catFormTitle">Nova categoria</label>
+        <input id="cName" name="name" maxlength="60" placeholder="Ex: Financeiro" required>
+      </div>
+      <div class="field"><label>Ícone</label><div class="picker" id="iconPicker"></div></div>
+      <div class="field"><label>Cor</label><div class="picker" id="colorPicker"></div></div>
+      <p class="form-error" id="catError" role="alert"></p>
+      <div class="cat-form-actions">
+        <button type="button" class="btn btn-ghost" id="catCancel" hidden>Cancelar edição</button>
+        <button type="submit" class="btn btn-primary" id="catSubmit">${icon('plus')}Adicionar</button>
+      </div>
+    </form>
+  </div>`;
 }
 
 function renderCatList() {
   const list = state.categories;
-  $('#catList').innerHTML = list.length ? list.map((c, i) => `<li>
+  const box = $('#catList');
+  if (!box) return;
+  box.innerHTML = list.length ? list.map((c) => `<li data-sort="${c.id}" class="${catDraft.id === c.id ? 'editing' : ''}">
     <span class="mono-tile" style="${tileStyle(c.color)}">${icon(c.icon)}</span>
     <span class="name">${esc(c.name)}</span>
-    <button type="button" class="icon-btn" data-cat-act="up" data-id="${c.id}" aria-label="Subir" ${i === 0 ? 'disabled style="opacity:.3"' : ''}>${icon('up')}</button>
-    <button type="button" class="icon-btn" data-cat-act="down" data-id="${c.id}" aria-label="Descer" ${i === list.length - 1 ? 'disabled style="opacity:.3"' : ''}>${icon('down')}</button>
-    <button type="button" class="icon-btn" data-cat-act="edit" data-id="${c.id}" aria-label="Editar">${icon('edit')}</button>
-    <button type="button" class="icon-btn" data-cat-act="del" data-id="${c.id}" aria-label="Excluir">${icon('trash')}</button>
+    <span class="cat-count mono">${state.links.filter((l) => l.category_id === c.id).length}</span>
+    <button type="button" class="icon-btn" data-cat-act="edit" data-id="${c.id}" aria-label="Editar ${esc(c.name)}">${icon('edit')}</button>
+    <button type="button" class="icon-btn" data-cat-act="del" data-id="${c.id}" aria-label="Excluir ${esc(c.name)}">${icon('trash')}</button>
   </li>`).join('') : '<li class="name" style="color:var(--subtle)">Nenhuma categoria.</li>';
 }
 
-function resetCatForm(edit = null) {
+function resetCatForm(edit = null, focus = true) {
   const form = $('#catForm');
+  if (!form) return;
   catDraft.id = edit?.id ?? null;
   catDraft.icon = edit?.icon || 'folder';
   catDraft.color = edit?.color || 'coral';
@@ -1496,10 +1670,31 @@ function resetCatForm(edit = null) {
   $('#catCancel').hidden = !edit;
   $('#iconPicker').innerHTML = CAT_ICONS.map((n) => `<button type="button" data-pick-icon="${n}" aria-label="${n}" aria-pressed="${n === catDraft.icon}">${icon(n)}</button>`).join('');
   $('#colorPicker').innerHTML = Object.entries(COLORS).map(([n, hex]) => `<button type="button" data-pick-color="${n}" aria-label="${n}" aria-pressed="${n === catDraft.color}"><span class="swatch" style="background:${hex}"></span></button>`).join('');
-  if (edit) form.name.focus();
+  $$('#catList li').forEach((li) => li.classList.toggle('editing', Number(li.dataset.sort) === catDraft.id));
+  if (edit && focus) { form.name.focus(); form.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
 }
 
-$('#catModal').addEventListener('click', async (e) => {
+async function afterCatChange(msg) {
+  await loadState();
+  settings.sig = '';
+  render(false);
+  if (msg) toast(msg);
+}
+
+$('#settings').addEventListener('click', async (e) => {
+  const sec = e.target.closest('[data-set-sec]');
+  if (sec) return openSettings(sec.dataset.setSec);
+  const rs = e.target.closest('[data-restore]');
+  if (rs) return runRestore(rs.dataset.restore);
+  if (e.target.closest('[data-backup-download]')) return toast('Baixando a cópia…');
+  const tg = e.target.closest('[data-tree-toggle]');
+  if (tg) {
+    const id = Number(tg.dataset.treeToggle);
+    if (settings.treeClosed.has(id)) settings.treeClosed.delete(id); else settings.treeClosed.add(id);
+    return renderSettings();
+  }
+  const te = e.target.closest('[data-tree-edit]');
+  if (te) { const l = state.links.find((x) => x.id === Number(te.dataset.treeEdit)); return l && openLinkModal(l); }
   const pi = e.target.closest('[data-pick-icon]');
   if (pi) {
     catDraft.icon = pi.dataset.pickIcon;
@@ -1512,6 +1707,7 @@ $('#catModal').addEventListener('click', async (e) => {
     $$('[data-pick-color]').forEach((b) => b.setAttribute('aria-pressed', b === pc));
     return;
   }
+  if (e.target.closest('#catCancel')) return resetCatForm();
   const act = e.target.closest('[data-cat-act]');
   if (!act) return;
   const id = Number(act.dataset.id);
@@ -1519,41 +1715,100 @@ $('#catModal').addEventListener('click', async (e) => {
   if (act.dataset.catAct === 'edit') return resetCatForm(c);
   if (act.dataset.catAct === 'del') {
     const n = state.links.filter((l) => l.category_id === id).length;
-    if (!confirm(n ? `Excluir "${c.name}" e seus ${n} link(s)?` : `Excluir "${c.name}"?`)) return;
+    if (!(await askConfirm({ title: `Excluir a categoria "${c.name}"?`, text: n ? `Os ${n} link(s) dela também serão excluídos.` : '', ok: 'Excluir' }))) return;
     try {
       await api(`/api/categories/${id}`, { method: 'DELETE' });
-      if (state.filter === `cat:${id}`) state.filter = 'all';
-      await loadState();
-      renderCatList(); resetCatForm(); render(false);
-      toast('Categoria excluída');
+      if (state.homeFilter === `cat:${id}`) state.homeFilter = 'all';
+      if (catDraft.id === id) catDraft.id = null;
+      await afterCatChange('Categoria excluída');
+      resetCatForm();
     } catch (err) { toast(err.message, 'err'); }
-    return;
   }
-  const ids = state.categories.map((x) => x.id);
-  const i = ids.indexOf(id);
-  const j = act.dataset.catAct === 'up' ? i - 1 : i + 1;
-  if (j < 0 || j >= ids.length) return;
-  [ids[i], ids[j]] = [ids[j], ids[i]];
-  await api('/api/categories/order', { method: 'PUT', body: { ids } });
-  await loadState();
-  renderCatList(); render(false);
 });
 
-$('#catCancel').addEventListener('click', () => resetCatForm());
-
-$('#catForm').addEventListener('submit', async (e) => {
+$('#settings').addEventListener('submit', async (e) => {
+  if (e.target.id !== 'catForm') return;
   e.preventDefault();
-  const name = e.currentTarget.name.value.trim();
+  const name = e.target.name.value.trim();
   if (!name) { $('#catError').textContent = 'Dê um nome para a categoria.'; return; }
   const body = { name, icon: catDraft.icon, color: catDraft.color };
+  const editing = catDraft.id;
   try {
-    if (catDraft.id) await api(`/api/categories/${catDraft.id}`, { method: 'PUT', body });
+    if (editing) await api(`/api/categories/${editing}`, { method: 'PUT', body });
     else await api('/api/categories', { method: 'POST', body });
-    toast(catDraft.id ? 'Categoria atualizada' : 'Categoria criada');
-    await loadState();
-    renderCatList(); resetCatForm(); render(false);
+    catDraft.id = null;
+    await afterCatChange(editing ? 'Categoria atualizada' : 'Categoria criada');
+    resetCatForm();
   } catch (err) { $('#catError').textContent = err.message; }
 });
+
+/* ---------- Organizador (árvore, como os favoritos do navegador) ---------- */
+// Categoria = pasta, grupo = subpasta, link = item. Arrastar move entre pastas e reordena.
+function treePanel() {
+  if (!state.categories.length) return `<div class="set-panel"><p class="set-intro">Crie uma categoria primeiro, em Categorias.</p></div>`;
+  const linkNode = (l) => `<li class="tree-node" data-kind="link" data-sort="${l.id}">
+      <div class="tree-row">
+        <span class="tree-mono">${esc(initials(l.name))}</span>
+        <span class="tree-name">${esc(l.name)}${l.pinned ? icon('star', 'pin') : ''}</span>
+        <span class="tree-host mono" title="${esc(hostOf(l.url))}">${esc(hostOf(l.url))}</span>
+        <button type="button" class="icon-btn" data-tree-edit="${l.id}" aria-label="Editar ${esc(l.name)}">${icon('edit')}</button>
+      </div>
+    </li>`;
+  const cats = state.categories.map((c) => {
+    const links = state.links.filter((l) => l.category_id === c.id);
+    const seen = new Map();
+    const items = [];
+    links.forEach((l) => {
+      const k = groupKey(l);
+      if (!k) return items.push(linkNode(l));
+      if (!seen.has(k)) { seen.set(k, { name: l.group_name.trim(), links: [] }); items.push(seen.get(k)); }
+      seen.get(k).links.push(l);
+    });
+    const html = items.map((it) => (typeof it === 'string' ? it : `<li class="tree-node tree-group" data-kind="group" data-group="${esc(it.name)}" data-sort="g:${it.links.map((l) => l.id).join('-')}">
+        <div class="tree-row tree-group-row" data-drop-into>${icon('layers')}<span class="tree-name">${esc(it.name)}</span><span class="tree-count mono">${it.links.length}</span></div>
+        <ul class="tree-children" data-sort-list="tgrp:${c.id}" data-sort-family="tree">${it.links.map(linkNode).join('')}</ul>
+      </li>`)).join('');
+    const closed = settings.treeClosed.has(c.id);
+    return `<li class="tree-node tree-cat${closed ? ' closed' : ''}" data-kind="cat" data-sort="cat:${c.id}">
+      <div class="tree-row tree-folder" data-tree-toggle="${c.id}" data-drop-into>
+        ${icon('chevron', 'tree-chev')}<span class="tree-folder-ico" style="color:${COLORS[c.color] || COLORS.coral}">${icon('folder')}</span>
+        <span class="tree-name">${esc(c.name)}</span><span class="tree-count mono">${links.length}</span>
+      </div>
+      <ul class="tree-children" data-sort-list="tcat:${c.id}" data-sort-family="tree"${closed ? ' hidden' : ''}>${html}</ul>
+    </li>`;
+  }).join('');
+  return `<div class="set-panel">
+    <p class="set-intro">Arraste links e grupos entre as categorias, como nos favoritos do navegador. Solte um link sobre um grupo para juntar ao grupo, ou tire de lá para separar. Arraste as pastas para ordenar as categorias. Clique numa pasta para abrir ou fechar.</p>
+    <ul class="tree" data-sort-list="tree-root" data-sort-family="root">${cats}</ul>
+  </div>`;
+}
+
+async function saveTree() {
+  const items = [];
+  $$('#settings .tree-cat').forEach((catEl) => {
+    const cat = Number(catEl.dataset.sort.slice(4));
+    catEl.querySelectorAll(':scope > .tree-children > li').forEach((li) => {
+      if (li.dataset.kind === 'link') return items.push({ id: Number(li.dataset.sort), category_id: cat, group_name: '' });
+      li.querySelectorAll(':scope > .tree-children > li').forEach((x) => items.push({ id: Number(x.dataset.sort), category_id: cat, group_name: li.dataset.group }));
+    });
+  });
+  try {
+    await api('/api/links/tree', { method: 'PUT', body: { items } });
+    await loadState();
+  } catch (e) { toast(e.message, 'err'); }
+  settings.sig = '';
+  render(false);
+}
+
+async function saveCatOrder(list) {
+  const ids = [...list.children].map((el) => el.dataset.sort).filter(Boolean).map((k) => Number(String(k).replace(/^cat:/, '')));
+  try {
+    await api('/api/categories/order', { method: 'PUT', body: { ids } });
+    await loadState();
+  } catch (e) { toast(e.message, 'err'); }
+  settings.sig = '';
+  render(false);
+}
 
 /* ------------------------------------------------------------------ */
 /* Leitor de documentos                                                */
@@ -1651,7 +1906,8 @@ function startDrag(st) {
   const r = st.item.getBoundingClientRect();
   st.dx = st.x - r.left;
   st.dy = st.y - r.top;
-  st.before = sortKeys(st.list).join('|');
+  st.family = st.list.dataset.sortFamily || '';
+  st.before = snapshot(st);
   const ghost = st.item.cloneNode(true);
   ghost.classList.add('drag-ghost');
   ghost.style.width = `${r.width}px`;
@@ -1665,15 +1921,61 @@ function startDrag(st) {
   moveDrag(st, st.x, st.y);
 }
 
+// Estado da lista (ou da árvore inteira) para saber, ao soltar, se algo mudou
+function snapshot(st) {
+  if (!st.family) return sortKeys(st.list).join('|');
+  const root = st.list.closest('.tree') || st.list;
+  return [...root.querySelectorAll('[data-sort]')].map((el) => `${el.dataset.sort}@${el.parentElement.dataset.sortList}`).join('|');
+}
+
+// Na árvore, um item pode ir para outra lista da mesma "família" (outra categoria, para dentro de um grupo…)
+function canDropIn(st, list) {
+  if (!list || list.dataset.sortFamily !== st.family || st.item.contains(list)) return false;
+  return !(st.item.dataset.kind === 'group' && list.dataset.sortList.startsWith('tgrp')); // grupo não entra em grupo
+}
+
 function moveDrag(st, x, y) {
   st.ghost.style.transform = `translate(${x - st.dx}px, ${y - st.dy}px)`;
-  const over = document.elementFromPoint(x, y)?.closest('[data-sort]');
-  if (over && over !== st.item && over.parentElement === st.list) {
-    const items = [...st.list.children];
-    if (items.indexOf(st.item) < items.indexOf(over)) over.after(st.item); else over.before(st.item);
+  const el = document.elementFromPoint(x, y);
+  if (!st.family) {
+    const over = el?.closest('[data-sort]');
+    if (over && over !== st.item && over.parentElement === st.list) {
+      const items = [...st.list.children];
+      if (items.indexOf(st.item) < items.indexOf(over)) over.after(st.item); else over.before(st.item);
+    }
+  } else {
+    // Sobre a linha de uma pasta (categoria) ou de um grupo: entra nela, no fim
+    const into = el?.closest('[data-drop-into]');
+    const intoList = into?.parentElement.querySelector(':scope > .tree-children');
+    if (into && st.item.dataset.kind !== 'cat' && into.parentElement !== st.item && canDropIn(st, intoList)) {
+      if (st.item.parentElement !== intoList) {
+        intoList.append(st.item);
+        if (intoList.hidden) { intoList.hidden = false; into.parentElement.classList.remove('closed'); }
+      }
+    } else {
+      // Sobre outro item: antes ou depois dele (sobe até achar um item de uma lista compatível)
+      let over = el?.closest('[data-sort]');
+      while (over && (over === st.item || !canDropIn(st, over.parentElement))) {
+        if (st.item.contains(over)) { over = null; break; }
+        over = over.parentElement?.closest('[data-sort]');
+      }
+      if (over) {
+        const list = over.parentElement;
+        if (list === st.item.parentElement) {
+          const items = [...list.children];
+          if (items.indexOf(st.item) < items.indexOf(over)) over.after(st.item); else over.before(st.item);
+        } else {
+          const r = over.getBoundingClientRect();
+          if (y < r.top + r.height / 2) over.before(st.item); else over.after(st.item);
+        }
+      }
+    }
   }
-  // Rola a página perto das bordas
-  if (y < 70) window.scrollBy(0, -14); else if (y > window.innerHeight - 70) window.scrollBy(0, 14);
+  // Rola perto das bordas: o painel que rola por conta própria (ex: Configurações) ou a página
+  const box = st.list.closest('.set-body');
+  const r = box ? box.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+  const step = y < r.top + 60 ? -14 : y > r.bottom - 60 ? 14 : 0;
+  if (step) { if (box) box.scrollBy(0, step); else window.scrollBy(0, step); }
 }
 
 function cancelDrag() {
@@ -1690,7 +1992,10 @@ function endDrag() {
   st.item.classList.remove('drag-src');
   document.body.classList.remove('is-dragging');
   drag.suppressUntil = Date.now() + 400;
-  if (sortKeys(st.list).join('|') !== st.before) saveOrder(st.list);
+  if (snapshot(st) === st.before) return;
+  if (st.family === 'tree') saveTree();
+  else if (st.family === 'root' || st.list.dataset.sortList === 'cats') saveCatOrder(st.list);
+  else saveOrder(st.list);
 }
 
 async function saveOrder(list) {
@@ -1832,6 +2137,7 @@ function tickClock() {
 function setFilter(f) {
   if (state.filter === f) return;
   state.filter = f;
+  if (f !== 'settings') state.homeFilter = f;
   try { localStorage.setItem('painel.filter', f); } catch { /* sem storage */ }
   render(true);
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1900,7 +2206,6 @@ document.addEventListener('click', (e) => {
     if (act === 'search') return openPalette();
     if (act === 'theme') return toggleTheme();
     if (act === 'new-link') return openLinkModal(null, a.dataset.cat ? { category_id: Number(a.dataset.cat) } : {});
-    if (act === 'manage-cats') return openCatModal();
     if (act === 'refresh') return refreshAll(a);
     if (act === 'add-project') return openProjectModal();
     if (act === 'add-source') return openSourceModal();
@@ -1944,6 +2249,7 @@ function handleHash() {
   tickClock();
   setInterval(tickClock, 1000);
   try { state.filter = localStorage.getItem('painel.filter') || 'all'; } catch { /* sem storage */ }
+  state.homeFilter = state.filter === 'settings' ? 'all' : state.filter;
   try {
     await Promise.all([loadState(), loadDocker(), loadDocs(), loadProjects()]);
   } catch (e) {

@@ -49,6 +49,11 @@ window.ICONS = {
   chart: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-7"/>',
   wallet: '<path d="M3 6h16v14H3Z"/><path d="M3 6l12-3v3M15 13h3"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  download: '<path d="M12 4v11M7 10l5 5 5-5"/><path d="M4 19h16"/>',
+  upload: '<path d="M12 15V4M7 9l5-5 5 5"/><path d="M4 19h16"/>',
+  plug: '<path d="M9 3v5M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0Z"/><path d="M12 17v4"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  tree: '<path d="M4 4h6v5H4ZM14 15h6v5h-6ZM14 4h6v5h-6Z"/><path d="M7 9v8.5h7M10 6.5h4"/>',
 };
 
 window.icon = function icon(name, cls = '') {

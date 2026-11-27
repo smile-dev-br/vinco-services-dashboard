@@ -91,6 +91,10 @@ const PainelApp = GObject.registerClass(class PainelApp extends Adw.Application 
             this.activate();
             if (url && sameOrigin(url))
                 this._webview.load_uri(url);
+            // Libera na hora o processo que pediu para abrir. Sem isso, no GJS ele só recebe a resposta quando
+            // o coletor de lixo do JavaScript limpa o "cmdline", e cada clique no ícone deixava um processo preso.
+            cmdline.set_exit_status(0);
+            cmdline.done?.();
             return 0;
         });
 
@@ -111,6 +115,35 @@ const PainelApp = GObject.registerClass(class PainelApp extends Adw.Application 
         GLib.mkdir_with_parents(CACHE_DIR, 0o755);
         // Sessão persistente: tema, pasta aberta na wiki e afins ficam salvos entre aberturas
         const session = new WebKit.NetworkSession({data_directory: DATA_DIR, cache_directory: CACHE_DIR});
+        // Downloads (ex: "Baixar cópia" das Configurações): vão para a pasta Downloads, sem sobrescrever nada
+        session.connect('download-started', (_s, download) => {
+            download.connect('decide-destination', (d, suggested) => {
+                const dir = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) || GLib.get_home_dir();
+                const name = (suggested || 'vinco-download').replace(/[/\\]/g, '_');
+                const dot = name.lastIndexOf('.');
+                const [base, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+                let target = GLib.build_filenamev([dir, name]);
+                for (let i = 1; GLib.file_test(target, GLib.FileTest.EXISTS); i++)
+                    target = GLib.build_filenamev([dir, `${base} (${i})${ext}`]);
+                d.set_destination(target);
+                return true;
+            });
+            download.connect('finished', d => {
+                const dest = d.get_destination();
+                if (!dest)
+                    return;
+                const n = new Gio.Notification();
+                n.set_title('Arquivo salvo');
+                n.set_body(dest.replace(GLib.get_home_dir(), '~'));
+                this.send_notification('download', n);
+            });
+            download.connect('failed', (_d, error) => {
+                const n = new Gio.Notification();
+                n.set_title('Não consegui baixar o arquivo');
+                n.set_body(error.message);
+                this.send_notification('download', n);
+            });
+        });
         const webview = new WebKit.WebView({network_session: session, vexpand: true, hexpand: true});
         const settings = webview.get_settings();
         settings.javascript_can_access_clipboard = true;

@@ -817,6 +817,219 @@ function validCat(b) {
   return { name, icon: str(b.icon, 30) || 'folder', color: str(b.color, 20) || 'coral' };
 }
 
+/* ------------------------------------------------------------------ */
+/* Cópia da configuração (.vinco = YAML)                               */
+/* ------------------------------------------------------------------ */
+// YAML escrito e lido aqui mesmo, sem biblioteca. O Vinco grava um subconjunto simples (mapas, listas e
+// textos entre aspas) e a leitura aceita também o que alguém editar à mão: textos sem aspas, comentários, [].
+const yamlScalar = (v) => (typeof v === 'boolean' || typeof v === 'number' ? String(v) : JSON.stringify(v == null ? '' : String(v)));
+
+function yamlLines(obj, indent = 0) {
+  const pad = ' '.repeat(indent);
+  const out = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (Array.isArray(v)) {
+      if (!v.length) { out.push(`${pad}${k}: []`); continue; }
+      out.push(`${pad}${k}:`);
+      for (const item of v) {
+        if (item && typeof item === 'object') {
+          const sub = yamlLines(item, indent + 4);
+          sub[0] = `${pad}  - ${sub[0].trimStart()}`;
+          out.push(...sub);
+        } else out.push(`${pad}  - ${yamlScalar(item)}`);
+      }
+    } else if (v && typeof v === 'object') {
+      out.push(`${pad}${k}:`, ...yamlLines(v, indent + 2));
+    } else out.push(`${pad}${k}: ${yamlScalar(v)}`);
+  }
+  return out;
+}
+
+function parseYaml(text) {
+  const L = [];
+  String(text).replace(/^﻿/, '').split(/\r?\n/).forEach((raw, n) => {
+    const t = raw.replace(/\t/g, '  ');
+    if (!t.trim() || t.trim().startsWith('#')) return;
+    L.push({ ind: t.match(/^ */)[0].length, text: t.trim(), n: n + 1 });
+  });
+  let i = 0;
+  const isItem = (t) => t === '-' || t.startsWith('- ');
+  const keyRe = /^("(?:[^"\\]|\\.)*"|[^\s"'#-][^:#]*?|-[^\s][^:#]*?)\s*:(?:\s+(.*))?$/;
+  const scalar = (raw) => {
+    let v = raw.trim();
+    const dq = v.match(/^"((?:[^"\\]|\\.)*)"/);
+    if (dq) return JSON.parse(dq[0]);
+    const sq = v.match(/^'((?:[^']|'')*)'/);
+    if (sq) return sq[1].replace(/''/g, "'");
+    v = v.replace(/\s+#.*$/, '');
+    if (v === '[]') return [];
+    if (v === '{}') return {};
+    if (v === 'true') return true;
+    if (v === 'false') return false;
+    if (v === '' || v === 'null' || v === '~') return '';
+    if (/^-?\d+(\.\d+)?$/.test(v)) return Number(v);
+    return v;
+  };
+  const node = (ind) => {
+    const ln = L[i];
+    if (!ln || ln.ind < ind) return '';
+    return isItem(ln.text) ? list(ln.ind) : map(ln.ind);
+  };
+  const list = (ind) => {
+    const arr = [];
+    while (i < L.length && L[i].ind === ind && isItem(L[i].text)) {
+      const rest = L[i].text.slice(1).trim();
+      if (!rest) { i++; arr.push(node(ind + 1)); continue; }
+      if (keyRe.test(rest)) {
+        // "- chave: valor": o item é um mapa que começa na mesma linha do traço
+        L[i] = { ...L[i], ind: ind + (L[i].text.length - rest.length), text: rest };
+        arr.push(map(L[i].ind));
+      } else { arr.push(scalar(rest)); i++; }
+    }
+    return arr;
+  };
+  const map = (ind) => {
+    const obj = {};
+    while (i < L.length && L[i].ind === ind && !isItem(L[i].text)) {
+      const m = L[i].text.match(keyRe);
+      if (!m) throw new Error(`linha ${L[i].n}: esperava "chave: valor"`);
+      const key = m[1].startsWith('"') ? JSON.parse(m[1]) : m[1].trim();
+      i++;
+      if (m[2] === undefined || m[2].trim() === '' || m[2].trim().startsWith('#')) {
+        const nx = L[i];
+        obj[key] = nx && (nx.ind > ind || (nx.ind === ind && isItem(nx.text))) ? node(nx.ind) : '';
+      } else obj[key] = scalar(m[2]);
+    }
+    if (i < L.length && L[i].ind > ind) throw new Error(`linha ${L[i].n}: recuo inesperado`);
+    return obj;
+  };
+  if (!L.length) return {};
+  return map(L[0].ind);
+}
+
+function buildBackup(prefs = {}) {
+  const links = q.links.all();
+  return {
+    vinco: 1,
+    exported_at: new Date().toISOString(),
+    preferences: { theme: prefs.theme || '', filter: prefs.filter || '' },
+    categories: q.categories.all().map((c) => ({
+      name: c.name, icon: c.icon, color: c.color,
+      links: links.filter((l) => l.category_id === c.id).map((l) => ({
+        name: l.name, url: l.url, type: l.type, description: l.description,
+        favorite: !!l.pinned, favorite_order: l.pinned ? l.fav_position : 0, group: l.group_name, group_label: l.group_label,
+      })),
+    })),
+    projects: q.projects.all().map((p) => ({ name: p.name, path: p.path, file: p.file, description: p.description })),
+    service_names: q.serviceNames.all().map((x) => ({ key: x.key, name: x.name })),
+    doc_sources: q.sources.all().map((x) => ({
+      name: x.name, path: x.path, extensions: x.extensions, recursive: !!x.recursive,
+      max_depth: x.max_depth, exclude: x.exclude, sort: x.sort, show: x.show,
+    })),
+  };
+}
+
+const backupText = (prefs) => `# Vinco · cópia da configuração
+# Restaure em Configurações > Salvar e restaurar. Projetos e pastas de documentação
+# guardam o caminho completo: em outra máquina, só funcionam se o caminho existir lá.
+${yamlLines(buildBackup(prefs)).join('\n')}
+`;
+
+// Lê e valida um .vinco. Nada é gravado aqui
+function readBackup(text) {
+  let data;
+  try { data = parseYaml(text); } catch (e) { throw new Error(`Arquivo inválido (${e.message})`); }
+  if (!data || typeof data !== 'object' || data.vinco === undefined) throw new Error('Este arquivo não é uma cópia do Vinco (.vinco)');
+  const arr = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+  const categories = arr(data.categories).filter((c) => str(c.name, 60)).map((c) => ({
+    name: str(c.name, 60), icon: str(c.icon, 30) || 'folder', color: str(c.color, 20) || 'coral',
+    links: arr(c.links).filter((l) => str(l.name, 120) && str(l.url, 2000) && !/^\s*javascript:/i.test(String(l.url))).map((l) => ({
+      name: str(l.name, 120), url: str(l.url, 2000), type: LINK_TYPES.has(l.type) ? l.type : 'url',
+      description: str(l.description, 300), pinned: l.favorite === true ? 1 : 0,
+      fav: Number.isFinite(Number(l.favorite_order)) ? Number(l.favorite_order) : 0,
+      group: str(l.group, 60), label: str(l.group_label, 40),
+    })),
+  }));
+  const projects = arr(data.projects).filter((p) => str(p.path, 1000).startsWith('/')).map((p) => {
+    const dir = str(p.path, 1000).replace(/\/+$/, '');
+    return { name: str(p.name, 80) || path.basename(dir), path: dir, file: str(p.file, 1000) || 'docker-compose.yml', description: str(p.description, 200), exists: fs.existsSync(dir) };
+  });
+  const services = arr(data.service_names).filter((x) => str(x.key, 200) && str(x.name, 80)).map((x) => ({ key: str(x.key, 200), name: str(x.name, 80) }));
+  const sources = arr(data.doc_sources).filter((x) => str(x.path, 1000)).map((x) => {
+    const raw = str(x.path, 1000).replace(/\/+$/, '');
+    const abs = insideDocsRoot(raw);
+    return { name: str(x.name, 80) || path.basename(raw), path: abs || raw, allowed: !!abs, exists: !!abs && fs.existsSync(abs), ...normalizeRules(x) };
+  });
+  const theme = ['light', 'dark'].includes(data.preferences?.theme) ? data.preferences.theme : '';
+  return { categories, projects, services, sources, prefs: { theme, filter: str(data.preferences?.filter, 40) }, exported_at: str(data.exported_at, 40) };
+}
+
+function backupSummary(b) {
+  return {
+    exported_at: b.exported_at,
+    categories: b.categories.length,
+    links: b.categories.reduce((n, c) => n + c.links.length, 0),
+    projects: b.projects.length,
+    service_names: b.services.length,
+    doc_sources: b.sources.filter((x) => x.allowed).length,
+    prefs: b.prefs,
+    // Caminhos que não existem nesta máquina: são importados, mas não vão funcionar aqui
+    missing: [...b.projects.filter((p) => !p.exists).map((p) => p.path), ...b.sources.filter((x) => x.allowed && !x.exists).map((x) => x.path)],
+    // Pastas de documentação fora do DOCS_ROOT desta máquina: não são importadas (o painel só serve arquivos de dentro dele)
+    ignored: b.sources.filter((x) => !x.allowed).map((x) => x.path),
+  };
+}
+
+function restoreBackup(b, mode) {
+  const replace = mode === 'replace';
+  const insLink = db.prepare(`INSERT INTO links (category_id, name, url, type, description, pinned, fav_position, group_name, group_label, position)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const added = { categories: 0, links: 0, projects: 0, service_names: 0, doc_sources: 0 };
+  db.exec('BEGIN');
+  try {
+    if (replace) {
+      db.exec('DELETE FROM links; DELETE FROM categories; DELETE FROM projects; DELETE FROM service_names; DELETE FROM doc_sources;');
+      scanCache.clear();
+    }
+    const cats = new Map(q.categories.all().map((c) => [c.name.toLowerCase(), c]));
+    const favBase = replace ? 0 : q.maxFav.get().n;
+    for (const c of b.categories) {
+      let cat = cats.get(c.name.toLowerCase());
+      if (!cat) {
+        cat = q.catById.get(q.insCat.run(c.name, c.icon, c.color).lastInsertRowid);
+        cats.set(c.name.toLowerCase(), cat);
+        added.categories++;
+      }
+      const existing = q.links.all().filter((l) => l.category_id === cat.id);
+      const urls = new Set(existing.map((l) => l.url));
+      let pos = existing.reduce((n, l) => Math.max(n, l.position + 1), 0);
+      for (const l of c.links) {
+        if (urls.has(l.url)) continue; // mesclando: o link já está nesta categoria
+        urls.add(l.url);
+        insLink.run(cat.id, l.name, l.url, l.type, l.description, l.pinned, l.pinned ? favBase + l.fav : 0, l.group, l.label, pos++);
+        added.links++;
+      }
+    }
+    for (const p of b.projects) {
+      if (q.projectByPath.get(p.path)) continue;
+      q.insProject.run(p.name, p.path, p.file, p.description);
+      added.projects++;
+    }
+    const insName = db.prepare('INSERT OR IGNORE INTO service_names (key, name) VALUES (?, ?)');
+    for (const x of b.services) added.service_names += Number(insName.run(x.key, x.name).changes);
+    for (const x of b.sources) {
+      if (!x.allowed || db.prepare('SELECT 1 FROM doc_sources WHERE path = ?').get(x.path)) continue;
+      q.insSource.run(x.name, x.path, x.extensions, x.recursive, x.max_depth, x.exclude, x.sort, x.show);
+      added.doc_sources++;
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return added;
+}
+
 async function api(req, res, url) {
   const p = url.pathname;
   const m = req.method;
@@ -869,6 +1082,43 @@ async function api(req, res, url) {
     db.exec('COMMIT');
     return send(res, 200, { ok: true });
   }
+  if (p === '/api/backup' && m === 'GET') {
+    const prefs = { theme: str(url.searchParams.get('theme'), 10), filter: str(url.searchParams.get('filter'), 40) };
+    const day = new Date().toISOString().slice(0, 10);
+    res.writeHead(200, {
+      'Content-Type': 'application/x-yaml; charset=utf-8',
+      'Content-Disposition': `attachment; filename="vinco-${day}.vinco"`,
+      'Cache-Control': 'no-store',
+    });
+    return res.end(backupText(prefs));
+  }
+  if (p === '/api/backup/preview' && m === 'POST') {
+    const { text } = await readJson(req);
+    return send(res, 200, backupSummary(readBackup(text)));
+  }
+  if (p === '/api/backup/restore' && m === 'POST') {
+    const { text, mode } = await readJson(req);
+    if (!['replace', 'merge'].includes(mode)) return send(res, 400, { error: 'Escolha substituir ou mesclar' });
+    const b = readBackup(text);
+    return send(res, 200, { added: restoreBackup(b, mode), prefs: b.prefs });
+  }
+
+  // Organizador: categoria, grupo e ordem de vários links de uma vez (arrastar na árvore)
+  if (p === '/api/links/tree' && m === 'PUT') {
+    const { items } = await readJson(req);
+    const upd = db.prepare('UPDATE links SET category_id = ?, group_name = ?, position = ? WHERE id = ?');
+    db.exec('BEGIN');
+    try {
+      (items || []).forEach((it, i) => {
+        const cat = Number(it.category_id);
+        if (!q.catById.get(cat)) throw new Error('Categoria não existe');
+        upd.run(cat, str(it.group_name, 60), i, Number(it.id));
+      });
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    return send(res, 200, { ok: true });
+  }
+
   if (p === '/api/links/fav-order' && m === 'PUT') {
     // order: [[ids do item 1], [ids do item 2], …] — um grupo é um item com vários ids
     const { order } = await readJson(req);

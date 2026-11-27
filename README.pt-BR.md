@@ -54,6 +54,26 @@ Ainda não tem o Docker?
 
 ## 2. Instalação em 5 minutos
 
+### Jeito rápido: um comando
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/smile-dev-br/vinco-services-dashboard/main/install.sh | bash
+```
+
+O instalador:
+
+1. confere o que falta (Docker, Docker Compose, permissão no Docker) e diz como resolver;
+2. baixa o Vinco em `~/vinco`;
+3. pergunta a porta, se o celular pode acessar, a pasta dos projetos, a pasta da documentação e se o painel pode controlar containers (Enter aceita a sugestão);
+4. sobe o painel e espera ele responder;
+5. no GNOME, oferece o ícone ao lado do relógio e o app com janela própria.
+
+**Para atualizar**, rode o mesmo comando de novo: ele atualiza o código e mantém a sua configuração e os seus dados. Para refazer as perguntas, use `VINCO_RECONFIGURE=1` antes de `bash`; para instalar em outra pasta, `VINCO_DIR=/outra/pasta`.
+
+Funciona no Linux e no macOS. **No Windows**, rode o comando dentro do **WSL** (Ubuntu), com o Docker Desktop ligado.
+
+Prefere fazer à mão? Siga os passos abaixo.
+
 ### Passo 1: baixar o projeto
 
 ```bash
@@ -152,13 +172,14 @@ Quando um mesmo sistema tem vários endereços (local, homologação, produção
 
 No **⋮** do grupo você edita cada link, fixa ou remove dos favoritos, adiciona outro ao grupo ou desfaz o grupo. Na busca, os links continuam aparecendo um por um.
 
-### Categorias
+### Configurações
 
-Clique em **Categorias**, no rodapé do menu da esquerda, para:
+Clique em **Configurações**, no rodapé do menu da esquerda (no celular, na engrenagem do topo). A tela tem o mesmo jeito da documentação: as seções de um lado, o conteúdo do outro.
 
-- criar uma categoria, escolhendo nome, ícone e cor;
-- mudar a ordem com as setas;
-- editar ou excluir uma categoria. Excluir uma categoria apaga também os links dela.
+- **Salvar e restaurar**: **Baixar cópia** gera um arquivo `.vinco` (texto em YAML) com tudo: categorias, links (com grupos e favoritos), projetos Docker, nomes amigáveis, pastas de documentação e o tema e a tela abertos neste aparelho. Para restaurar, escolha o arquivo: o Vinco mostra o que tem nele e pergunta se é para **Substituir tudo** ou **Mesclar** (só adiciona o que falta). Projetos e pastas de documentação guardam o caminho completo; em outra máquina eles entram, mas só funcionam se o caminho existir lá. Pastas fora da pasta de documentação da máquina (`DOCS_ROOT`) não são importadas. No app de janela, o arquivo vai para a pasta **Downloads**.
+- **Categorias**: criar (nome, ícone e cor), editar, excluir (apaga também os links dela) e arrastar para mudar a ordem.
+- **Organizador**: todos os links numa árvore, como os favoritos do navegador. Categorias são pastas e grupos são subpastas. Arraste links e grupos entre categorias, solte um link sobre um grupo para juntar, tire de lá para separar e arraste as pastas para ordenar as categorias.
+- **Plugins**: em breve.
 
 Clicar numa categoria no menu da esquerda mostra só os links dela, em blocos grandes.
 
@@ -382,12 +403,12 @@ Mudou o `VINCO_PORT`? Mude também o `BASE` no topo de `gnome-extension/vinco@vi
 
 | Quero… | Rode, dentro da pasta do projeto |
 |---|---|
-| Atualizar para a versão mais nova | `git pull && docker compose up -d --build` |
+| Atualizar para a versão mais nova | rode o instalador de novo, ou `git pull && docker compose up -d --build` |
 | Parar o painel | `docker compose stop` |
 | Ligar de novo | `docker compose start` |
 | Ver os logs | `docker compose logs -f` |
-| Fazer backup dos links, nomes e regras | copie o arquivo `data/vinco.db` (todos os seus dados estão nele) |
-| Restaurar um backup | pare o painel, coloque o `vinco.db` de volta em `data/` e ligue de novo |
+| Fazer backup | **Configurações → Salvar e restaurar → Baixar cópia** (arquivo `.vinco`), ou copie o arquivo `data/vinco.db` |
+| Restaurar um backup | **Configurações → Salvar e restaurar**, ou pare o painel, coloque o `vinco.db` de volta em `data/` e ligue de novo |
 | Remover o painel | `docker compose down`, depois apague a pasta do projeto |
 
 Para remover os extras do GNOME:
