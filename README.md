@@ -145,7 +145,9 @@ Quick dictionary for the interface:
    - **Mostrar nos favoritos**: tick it to show the link as a big tile at the top.
 3. Click **Salvar**.
 
-Each link gets a small diamond: **green** means the site answers, **yellow** means it is slow, **red** means it is offline. The check runs every 3 minutes.
+Each link gets a small diamond: **green** means the site answers, **yellow** means it is slow, **red** means it is offline. The check runs every 3 minutes. **Click the diamond** (or use **Verificar de novo** in the ⋮ menu) to check again right away.
+
+`localhost` addresses (e.g. an MCP server running on your PC) are checked by the page itself, because the server runs inside a container and can't see your PC's `localhost`. So they only get a status when the panel is open on that PC; on a phone they stay gray.
 
 ### Manage links
 
@@ -154,8 +156,23 @@ Hover over a link and click **⋮**:
 - **Abrir**: open it.
 - **Copiar endereço**: copy the address.
 - **Fixar nos favoritos / Remover dos favoritos**: add to or remove from favorites.
+- **Verificar de novo**: check the status again.
 - **Mover para cima / para baixo**: change the order.
 - **Editar** / **Excluir**: edit or delete it.
+
+**Drag and drop**: drag a link (or a group) to reorder it inside its category, drag favorites to reorder them, and drag a group's buttons (e.g. Local / Homologação / Produção) to reorder the buttons. Favorites have the **⋮** menu too. The favorites order is also used by the menu next to the clock. On a phone, hold the item for half a second, then drag.
+
+### Group links
+
+When the same system has several addresses (local, staging, production), you can show them as a single item with one button per address.
+
+1. Edit each link and fill in **Grupo** with the same name, e.g. `N8N`. The links must be in the same category.
+2. Once a group is set, a **Nome no grupo** field shows up: it is the button text (e.g. `Prod`). It comes with a suggestion you can change.
+3. The item shows the group name with one button per link underneath, like the Docker ports. Each button has its own status diamond.
+
+**Favorites**: a group is a favorite as a whole. Pinning or unpinning any link of the group (or using the group's ⋮) applies to all of them, and favorites show the group once, with its buttons.
+
+The group's **⋮** lets you edit each link (**Editar**), pin or unpin the group, add another link (**Adicionar ao grupo**) or ungroup them (**Desfazer grupo**). Search still lists the links one by one.
 
 ### Categories
 
@@ -330,8 +347,9 @@ Two optional add-ons for the **GNOME** desktop (Ubuntu, Fedora…). They only ta
 ### Icon next to the clock (GNOME Shell extension)
 
 - **Left click**: opens the panel. It uses the desktop app below if it is installed, otherwise the browser.
-- **Right click**: a quick menu with search, favorites, categories, Docker projects (with start/restart/stop) and documentation folders.
-- **Badge**: shows how many containers are running.
+- **Right click**: a short menu with your favorites and Docker projects (each project shows its containers and start/restart/stop). To search or see everything else, use the panel.
+- **Fechar**, at the end of the menu: removes the icon from the top bar, and it stays hidden after a restart. To bring it back, open the Vinco app (from the app search, for example).
+- **Badge**: shows how many projects are running. A compose project counts as 1 even with several containers; a container outside a project also counts as 1.
 
 Install it:
 

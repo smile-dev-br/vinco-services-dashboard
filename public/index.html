@@ -12,9 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="fonts/fonts.css">
   <link rel="stylesheet" href="styles.css">
   <script>
     try { const t = localStorage.getItem('painel.theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
@@ -71,10 +69,6 @@
         <!-- Documentação: pastas de um lado, wiki (Docsify) do outro -->
         <section class="wiki" id="wiki" hidden>
           <aside class="wiki-side" aria-label="Pastas de documentação">
-            <div class="wiki-side-head">
-              <span>Pastas</span>
-              <button type="button" class="icon-btn" data-action="add-source" title="Adicionar pasta" aria-label="Adicionar pasta de documentação"><span data-icon="plus"></span></button>
-            </div>
             <ul class="wiki-sources" id="wikiSources"></ul>
             <button type="button" class="wiki-add" data-action="add-source"><span data-icon="plus"></span>Adicionar pasta</button>
           </aside>
@@ -157,6 +151,18 @@
           <label for="fDesc">Descrição <span class="opt">opcional</span></label>
           <input id="fDesc" name="description" maxlength="300" placeholder="Para que serve">
         </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="fGroup">Grupo <span class="opt">opcional</span></label>
+            <input id="fGroup" name="group_name" maxlength="60" placeholder="Ex: N8N" list="groupList" autocomplete="off">
+            <datalist id="groupList"></datalist>
+          </div>
+          <div class="field" id="fGroupLabelField" hidden>
+            <label for="fGroupLabel">Nome no grupo</label>
+            <input id="fGroupLabel" name="group_label" maxlength="40" placeholder="Ex: Prod" autocomplete="off">
+          </div>
+        </div>
+        <small class="hint group-hint">Links do mesmo grupo e da mesma categoria aparecem juntos, com um botão para cada um. O botão mostra o "Nome no grupo". Favoritar um link do grupo favorita o grupo inteiro.</small>
         <label class="check"><input type="checkbox" name="pinned" id="fPinned"><span class="box"></span>Mostrar nos favoritos</label>
         <p class="form-error" id="linkError" role="alert"></p>
       </div>

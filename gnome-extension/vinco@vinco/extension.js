@@ -1,7 +1,7 @@
 // Vinco — indicador nativo na barra do GNOME (ao lado do relógio).
-// Lê os dados do painel que roda em docker compose (localhost:9081) e mostra:
-// busca, favoritos, categorias de links, projetos Docker (com ações) e documentação.
-// Não usa navegador para o menu: tudo é widget nativo do GNOME Shell.
+// Clique esquerdo abre a janela do Vinco. Clique direito mostra um menu enxuto:
+// favoritos, projetos Docker (com ações) e Fechar (tira o ícone da barra).
+// O número ao lado do ícone é a quantidade de projetos rodando (não de containers).
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
@@ -17,14 +17,11 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 const BASE = 'http://localhost:9081';
 const APP_DESKTOP = 'io.github.vinco.Vinco.desktop'; // janela própria (desktop-app/)
 const REFRESH_SECONDS = 30;
-const DOCS_PER_SOURCE = 12;
-const SEARCH_LIMIT = 20;
 const TEXT_EXT = /\.(md|markdown|txt)$/i;
 
 const encPath = p => p.split('/').map(encodeURIComponent).join('/');
 const prettify = v => String(v || '').replace(/[-_.]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/(^|\s)(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
 const containerLabel = c => c.alias || (c.project && c.service ? prettify(c.service) : c.name);
-const normalize = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
 /* ------------------------------------------------------------------ */
 /* Cliente HTTP (libsoup 3)                                            */
@@ -105,12 +102,8 @@ class Indicator extends PanelMenu.Button {
         this._buildSkeleton();
 
         this.menu.connect('open-state-changed', (_m, open) => {
-            if (open) {
-                this._focusSearch();
+            if (open)
                 this._refresh();
-            } else {
-                this._entry.set_text('');
-            }
         });
 
         this._refresh();
@@ -123,42 +116,10 @@ class Indicator extends PanelMenu.Button {
 
     /* ---------- estrutura fixa do menu ---------- */
     _buildSkeleton() {
-        const searchItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
-        this._entry = new St.Entry({
-            hint_text: 'Buscar links, containers, documentos…',
-            can_focus: true,
-            x_expand: true,
-            style_class: 'painel-search',
-        });
-        this._entry.clutter_text.connect('text-changed', () => this._onSearch());
-        this._entry.clutter_text.connect('activate', () => {
-            const first = this._results._getMenuItems()[0];
-            if (first && first.reactive)
-                first.activate(Clutter.get_current_event());
-        });
-        searchItem.add_child(this._entry);
-        this.menu.addMenuItem(searchItem);
-
-        this._results = new PopupMenu.PopupMenuSection();
-        this.menu.addMenuItem(this._results);
-        this._results.actor.hide();
-
         this._main = new PopupMenu.PopupMenuSection();
         this.menu.addMenuItem(this._main);
-
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        this._item(this.menu, {text: 'Abrir o painel', icon: 'view-grid-symbolic', onActivate: () => this._openApp()});
-        this._item(this.menu, {text: 'Atualizar', icon: 'view-refresh-symbolic', onActivate: () => this._refresh(true)});
-    }
-
-    _focusSearch() {
-        const id = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
-            this._sources.delete(id);
-            if (this.menu.isOpen)
-                global.stage.set_key_focus(this._entry);
-            return GLib.SOURCE_REMOVE;
-        });
-        this._sources.add(id);
+        this._item(this.menu, {text: 'Fechar', icon: 'window-close-symbolic', onActivate: () => this._ext.hideFromPanel()});
     }
 
     /* ---------- utilidades de item ---------- */
@@ -244,22 +205,15 @@ class Indicator extends PanelMenu.Button {
         return u;
     }
 
-    _docUri(abs) {
-        // O painel abre qualquer formato na wiki (texto, vídeo, PDF, JSON…)
-        return `${BASE}/#doc=${encodeURIComponent(abs)}`;
-    }
-
     /* ---------- dados ---------- */
     async _load() {
         const opt = (p, fallback) => this._api.get(p).catch(() => fallback);
-        const [state, docker, projects, sources, files] = await Promise.all([
+        const [state, docker, projects] = await Promise.all([
             this._api.get('/api/state'),
             opt('/api/docker', {available: false, containers: []}),
             opt('/api/projects', {projects: []}),
-            opt('/api/docsources', {sources: []}),
-            opt('/api/docsources/files', {}),
         ]);
-        return {state, docker, projects: projects.projects || [], sources: sources.sources || [], files};
+        return {state, docker, projects: projects.projects || []};
     }
 
     async _refresh(force = false) {
@@ -275,15 +229,12 @@ class Indicator extends PanelMenu.Button {
         this._updateBadge();
         // Assinatura sem textos que mudam sozinhos ("Up 5 minutes"), para não fechar submenus à toa
         const sig = JSON.stringify(data.error ? data : [
-            data.state.categories, data.state.links, data.projects, data.sources,
+            data.state.categories, data.state.links, data.projects,
             (data.docker.containers || []).map(c => [c.id, c.state, c.health, c.ports]),
-            Object.values(data.files).map(f => f.files?.length),
         ]);
         if (force || sig !== this._sig) {
             this._sig = sig;
             this._rebuild();
-            if (this._entry.get_text())
-                this._onSearch();
         }
     }
 
@@ -295,7 +246,9 @@ class Indicator extends PanelMenu.Button {
             return;
         }
         this._badge.remove_style_class_name('painel-badge-off');
-        this._badge.text = String(d.docker.running ?? 0);
+        // Projetos rodando (cada projeto compose conta 1; container avulso também conta 1), não containers
+        const running = new Set(d.docker.containers.filter(c => c.state === 'running').map(c => (c.project ? `p:${c.project}` : `c:${c.id}`)));
+        this._badge.text = String(running.size);
     }
 
     /* ---------- conteúdo principal ---------- */
@@ -314,27 +267,34 @@ class Indicator extends PanelMenu.Button {
         const {categories, links} = d.state;
         const catById = new Map(categories.map(c => [c.id, c]));
 
-        // Favoritos
-        const favs = links.filter(l => l.pinned);
-        if (favs.length) {
-            this._main.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Favoritos'));
-            for (const l of favs)
+        // Favoritos, na mesma ordem do painel. Um grupo (ex: N8N) vira uma linha que abre um item por link
+        const groupKey = l => (l.group_name || '').trim().toLowerCase();
+        const favs = links.filter(l => l.pinned)
+            .sort((a, b) => a.fav_position - b.fav_position || a.position - b.position || a.id - b.id);
+        const seen = new Set();
+        let header = false;
+        for (const l of favs) {
+            const k = groupKey(l);
+            const members = k ? links.filter(x => x.category_id === l.category_id && groupKey(x) === k) : [l];
+            if (k) {
+                if (seen.has(`${l.category_id}|${k}`))
+                    continue;
+                seen.add(`${l.category_id}|${k}`);
+            }
+            if (!header) {
+                this._main.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Favoritos'));
+                header = true;
+            }
+            if (members.length > 1) {
+                const sm = this._submenu(this._main, l.group_name.trim(), {icon: 'starred-symbolic'});
+                for (const m of members)
+                    this._item(sm.menu, {text: (m.group_label || '').trim() || m.name, sub: m.url.replace(/^https?:\/\//, ''), onActivate: () => this._open(this._linkUri(m))});
+            } else {
                 this._item(this._main, {text: l.name, sub: catById.get(l.category_id)?.name, icon: 'starred-symbolic', onActivate: () => this._open(this._linkUri(l))});
-        }
-
-        // Categorias
-        this._main.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Links'));
-        for (const c of categories) {
-            const list = links.filter(l => l.category_id === c.id);
-            const sm = this._submenu(this._main, `${c.name}  (${list.length})`, {icon: 'folder-symbolic'});
-            if (!list.length)
-                this._note(sm.menu, 'Nenhum link');
-            for (const l of list)
-                this._item(sm.menu, {text: l.name, sub: l.description || '', onActivate: () => this._open(this._linkUri(l))});
+            }
         }
 
         this._buildDocker();
-        this._buildDocs();
     }
 
     _containerDot(c) {
@@ -349,7 +309,7 @@ class Indicator extends PanelMenu.Button {
 
     _buildDocker() {
         const d = this._data.docker;
-        this._main.addMenuItem(new PopupMenu.PopupSeparatorMenuItem(d.available ? `Docker  ·  ${d.running}/${d.total} rodando` : 'Docker'));
+        this._main.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Docker'));
         if (!d.available) {
             this._note(this._main, 'Docker indisponível');
             return;
@@ -409,76 +369,6 @@ class Indicator extends PanelMenu.Button {
                 this._item(sm.menu, {text: 'Subir com build', icon: 'system-run-symbolic', onActivate: () => this._compose(g.dir, 'build', g.name)});
             }
         }
-    }
-
-    _buildDocs() {
-        const {sources, files} = this._data;
-        this._main.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Documentação'));
-        if (!sources.length) {
-            this._item(this._main, {text: 'Cadastrar pasta de documentação…', icon: 'list-add-symbolic', onActivate: () => this._open(`${BASE}/#filter=docs`)});
-            return;
-        }
-        for (const src of sources) {
-            const list = files[src.id]?.files || [];
-            const sm = this._submenu(this._main, `${src.name}  (${list.length})`, {icon: 'accessories-text-editor-symbolic'});
-            for (const f of list.slice(0, DOCS_PER_SOURCE))
-                this._item(sm.menu, {text: f.name.replace(/\.(md|markdown)$/i, ''), sub: f.dir || '', onActivate: () => this._open(this._docUri(f.path))});
-            if (!list.length)
-                this._note(sm.menu, 'Nenhum arquivo passa nas regras');
-            if (list.length > DOCS_PER_SOURCE)
-                this._item(sm.menu, {text: `Ver todos os ${list.length} no painel…`, icon: 'view-more-symbolic', onActivate: () => this._open(`${BASE}/#filter=docs`)});
-        }
-    }
-
-    /* ---------- busca ---------- */
-    _searchIndex() {
-        const d = this._data;
-        if (!d || d.error)
-            return [];
-        const items = [];
-        const catById = new Map(d.state.categories.map(c => [c.id, c]));
-        for (const l of d.state.links) {
-            items.push({text: l.name, sub: catById.get(l.category_id)?.name || 'link', icon: 'starred-symbolic',
-                hay: normalize(`${l.name} ${l.url} ${l.description} ${catById.get(l.category_id)?.name}`), run: () => this._open(this._linkUri(l))});
-        }
-        for (const c of d.docker.containers || []) {
-            const port = c.ports[0]?.public;
-            const url = c.url || (port ? `http://localhost:${port}` : '');
-            const reg = d.projects.find(p => p.path === c.workdir);
-            items.push({text: c.project ? `${reg?.name || prettify(c.project)} · ${containerLabel(c)}` : containerLabel(c), sub: c.ports.map(p => `:${p.public}`).join(' ') || c.state,
-                dot: this._containerDot(c), hay: normalize(`${c.name} ${c.alias} ${reg?.name} ${c.project} ${c.service} ${c.image} ${c.ports.map(p => p.public).join(' ')} docker`),
-                run: c.state === 'running' && url ? () => this._open(url) : null});
-        }
-        for (const src of d.sources) {
-            for (const f of d.files[src.id]?.files || []) {
-                items.push({text: f.name.replace(/\.(md|markdown)$/i, ''), sub: src.name, icon: 'accessories-text-editor-symbolic',
-                    hay: normalize(`${f.rel} ${src.name}`), run: () => this._open(this._docUri(f.path))});
-            }
-        }
-        return items;
-    }
-
-    _onSearch() {
-        const q = normalize(this._entry.get_text().trim());
-        this._results.removeAll();
-        if (!q) {
-            this._results.actor.hide();
-            this._main.actor.show();
-            return;
-        }
-        const terms = q.split(/\s+/);
-        const hits = this._searchIndex()
-            .filter(it => terms.every(t => it.hay.includes(t)))
-            .map(it => ({it, score: normalize(it.text).startsWith(terms[0]) ? 0 : normalize(it.text).includes(terms[0]) ? 1 : 2}))
-            .sort((a, b) => a.score - b.score)
-            .slice(0, SEARCH_LIMIT)
-            .map(x => x.it);
-        if (!hits.length)
-            this._note(this._results, 'Nada encontrado');
-        for (const it of hits)
-            this._item(this._results, {text: it.text, sub: it.sub, icon: it.icon, dot: it.dot, onActivate: it.run});
-        this._main.actor.hide();
-        this._results.actor.show();
     }
 
     /* ---------- ações docker compose ---------- */
@@ -547,5 +437,16 @@ export default class PainelServicosExtension extends Extension {
     disable() {
         this._indicator?.destroy();
         this._indicator = null;
+    }
+
+    // Tira o ícone da barra desativando a extensão (fica assim mesmo após reiniciar a sessão).
+    // O app Vinco reativa a extensão sempre que é aberto, e o ícone volta.
+    hideFromPanel() {
+        const uuid = this.uuid;
+        GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            Main.extensionManager.disableExtension(uuid);
+            Main.notify('Vinco saiu da barra', 'Abra o app Vinco para trazer o ícone de volta.');
+            return GLib.SOURCE_REMOVE;
+        });
     }
 }

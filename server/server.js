@@ -88,6 +88,17 @@ function seed() {
 }
 seed();
 
+// Migração: grupo do link. Links com o mesmo grupo na mesma categoria aparecem juntos, um botão por ambiente
+const linkCols = db.prepare('PRAGMA table_info(links)').all().map((c) => c.name);
+if (!linkCols.includes('group_name')) db.exec("ALTER TABLE links ADD COLUMN group_name TEXT NOT NULL DEFAULT ''");
+// Nome do botão dentro do grupo (ex: "Prod"). Definido pelo usuário, sem regra escondida
+if (!linkCols.includes('group_label')) db.exec("ALTER TABLE links ADD COLUMN group_label TEXT NOT NULL DEFAULT ''");
+// Ordem própria dos favoritos (arrastar e soltar). Começa igual à ordem atual
+if (!linkCols.includes('fav_position')) {
+  db.exec('ALTER TABLE links ADD COLUMN fav_position INTEGER NOT NULL DEFAULT 0');
+  db.exec('UPDATE links SET fav_position = position');
+}
+
 const q = {
   categories: db.prepare('SELECT * FROM categories ORDER BY position, id'),
   links: db.prepare('SELECT * FROM links ORDER BY position, id'),
@@ -97,9 +108,13 @@ const q = {
   updCat: db.prepare('UPDATE categories SET name = ?, icon = ?, color = ? WHERE id = ?'),
   delCat: db.prepare('DELETE FROM categories WHERE id = ?'),
   posCat: db.prepare('UPDATE categories SET position = ? WHERE id = ?'),
-  insLink: db.prepare(`INSERT INTO links (category_id, name, url, type, description, pinned, position)
-    VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position),0)+1 FROM links WHERE category_id = ?))`),
-  updLink: db.prepare('UPDATE links SET category_id = ?, name = ?, url = ?, type = ?, description = ?, pinned = ? WHERE id = ?'),
+  insLink: db.prepare(`INSERT INTO links (category_id, name, url, type, description, pinned, group_name, group_label, position)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position),0)+1 FROM links WHERE category_id = ?))`),
+  updLink: db.prepare('UPDATE links SET category_id = ?, name = ?, url = ?, type = ?, description = ?, group_name = ?, group_label = ? WHERE id = ?'),
+  groupMembers: db.prepare("SELECT * FROM links WHERE category_id = ? AND group_name <> '' AND lower(group_name) = lower(?)"),
+  setPinned: db.prepare('UPDATE links SET pinned = ?, fav_position = ? WHERE id = ?'),
+  maxFav: db.prepare('SELECT COALESCE(MAX(fav_position), 0) + 1 AS n FROM links'),
+  posFav: db.prepare('UPDATE links SET fav_position = ? WHERE id = ?'),
   delLink: db.prepare('DELETE FROM links WHERE id = ?'),
   posLink: db.prepare('UPDATE links SET position = ? WHERE id = ?'),
 };
@@ -584,6 +599,7 @@ function wikiIndexHtml(src) {
 <title>${htmlEsc(src.name)}</title>
 <link rel="stylesheet" id="themeLight" href="/vendor/docsify/themes/vue.css">
 <link rel="stylesheet" id="themeDark" href="/vendor/docsify/themes/dark.css" disabled>
+<link rel="stylesheet" href="/fonts/fonts.css">
 <link rel="stylesheet" href="/wiki-theme.css">
 <script>
   // Segue o tema do painel (claro/escuro), inclusive a escolha manual salva nele
@@ -661,9 +677,11 @@ function fileAllowed(abs) {
 /* Verificação de disponibilidade dos links                            */
 /* ------------------------------------------------------------------ */
 const healthCache = new Map(); // url -> { ok, code, ms, at }
-async function checkUrl(url) {
+// Dentro do container, "localhost" é o próprio container: esses endereços são verificados pela página, no PC do usuário
+const isLocalUrl = (u) => /^https?:\/\/(localhost|127(\.\d+){3}|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(u);
+async function checkUrl(url, fresh = false) {
   const cached = healthCache.get(url);
-  if (cached && Date.now() - cached.at < 60_000) return cached;
+  if (!fresh && cached && Date.now() - cached.at < 60_000) return cached;
   const started = Date.now();
   let result;
   try {
@@ -700,6 +718,7 @@ const MIME = {
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   '.zip': 'application/zip',
+  '.woff2': 'font/woff2',
 };
 
 function send(res, status, body, headers = {}) {
@@ -774,7 +793,22 @@ function validLink(b) {
     type: LINK_TYPES.has(b.type) ? b.type : 'url',
     description: str(b.description, 300),
     pinned: b.pinned ? 1 : 0,
+    group_name: str(b.group_name, 60),
+    group_label: str(b.group_label, 40),
   };
+}
+
+// Links que andam juntos: o próprio link ou, se ele estiver num grupo, todos do grupo na mesma categoria
+function linkUnit(l) {
+  return l.group_name ? q.groupMembers.all(l.category_id, l.group_name) : [l];
+}
+
+// Favorito vale para o grupo inteiro. Quem entra nos favoritos vai para o fim da lista
+function setPinned(l, pinned) {
+  const unit = linkUnit(l);
+  const already = unit.find((x) => x.pinned && x.id !== l.id);
+  const pos = pinned ? (already?.fav_position ?? (l.pinned ? l.fav_position : q.maxFav.get().n)) : 0;
+  unit.forEach((x) => q.setPinned.run(pinned ? 1 : 0, pos, x.id));
 }
 
 function validCat(b) {
@@ -821,7 +855,11 @@ async function api(req, res, url) {
 
   if (p === '/api/links' && m === 'POST') {
     const l = validLink(await readJson(req));
-    const id = q.insLink.run(l.category_id, l.name, l.url, l.type, l.description, l.pinned, l.category_id).lastInsertRowid;
+    const id = q.insLink.run(l.category_id, l.name, l.url, l.type, l.description, 0, l.group_name, l.group_label, l.category_id).lastInsertRowid;
+    const link = q.linkById.get(id);
+    // Entrando num grupo que já é favorito, vira favorito junto
+    const groupPinned = l.group_name && q.groupMembers.all(l.category_id, l.group_name).some((x) => x.pinned);
+    setPinned(link, l.pinned || groupPinned);
     return send(res, 201, q.linkById.get(id));
   }
   if (p === '/api/links/order' && m === 'PUT') {
@@ -831,16 +869,33 @@ async function api(req, res, url) {
     db.exec('COMMIT');
     return send(res, 200, { ok: true });
   }
+  if (p === '/api/links/fav-order' && m === 'PUT') {
+    // order: [[ids do item 1], [ids do item 2], …] — um grupo é um item com vários ids
+    const { order } = await readJson(req);
+    db.exec('BEGIN');
+    (order || []).forEach((ids, i) => [].concat(ids).forEach((id) => q.posFav.run(i, Number(id))));
+    db.exec('COMMIT');
+    return send(res, 200, { ok: true });
+  }
   if ((mm = p.match(/^\/api\/links\/(\d+)$/))) {
     const id = Number(mm[1]);
     if (m === 'PUT') {
+      const before = q.linkById.get(id);
+      if (!before) return send(res, 404, { error: 'Link não encontrado' });
       const l = validLink(await readJson(req));
-      q.updLink.run(l.category_id, l.name, l.url, l.type, l.description, l.pinned, id);
+      q.updLink.run(l.category_id, l.name, l.url, l.type, l.description, l.group_name, l.group_label, id);
+      const after = q.linkById.get(id);
+      // Mudou de grupo para um que já existe: segue o favorito do grupo. Senão, o grupo segue o que foi marcado
+      const others = after.group_name ? linkUnit(after).filter((x) => x.id !== id) : [];
+      const moved = after.group_name.toLowerCase() !== before.group_name.toLowerCase() || after.category_id !== before.category_id;
+      setPinned(after, moved && others.length ? others.some((x) => x.pinned) : l.pinned);
       return send(res, 200, q.linkById.get(id));
     }
     if (m === 'PATCH') {
       const b = await readJson(req);
-      if ('pinned' in b) db.prepare('UPDATE links SET pinned = ? WHERE id = ?').run(b.pinned ? 1 : 0, id);
+      const l = q.linkById.get(id);
+      if (!l) return send(res, 404, { error: 'Link não encontrado' });
+      if ('pinned' in b) setPinned(l, !!b.pinned);
       return send(res, 200, q.linkById.get(id));
     }
     if (m === 'DELETE') { q.delLink.run(id); return send(res, 200, { ok: true }); }
@@ -964,7 +1019,13 @@ async function api(req, res, url) {
 
   // Checa só as URLs cadastradas (evita usar o servidor como proxy arbitrário)
   if (p === '/api/health' && m === 'GET') {
-    const unique = [...new Set(q.links.all().map((l) => l.url).filter((u) => /^https?:\/\//i.test(u)))].slice(0, 150);
+    // Verificar de novo um link só, sem cache
+    const one = url.searchParams.get('url');
+    if (one) {
+      if (!/^https?:\/\//i.test(one) || isLocalUrl(one) || !q.links.all().some((l) => l.url === one)) return send(res, 400, { error: 'Endereço não verificável' });
+      return send(res, 200, { [one]: await checkUrl(one, true) });
+    }
+    const unique = [...new Set(q.links.all().map((l) => l.url).filter((u) => /^https?:\/\//i.test(u) && !isLocalUrl(u)))].slice(0, 150);
     const results = await Promise.all(unique.map(async (u) => [u, await checkUrl(u)]));
     return send(res, 200, Object.fromEntries(results));
   }

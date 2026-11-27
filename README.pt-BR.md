@@ -130,11 +130,27 @@ Pronto. O painel sobe sozinho sempre que o Docker inicia, então você não prec
    - **Mostrar nos favoritos**: marque para o link aparecer em destaque, como um bloco grande no topo.
 3. Clique em **Salvar**.
 
-Cada link ganha um losango de status: **verde** se o site responde, **amarelo** se está lento, **vermelho** se está fora do ar. A verificação acontece a cada 3 minutos.
+Cada link ganha um losango de status: **verde** se o site responde, **amarelo** se está lento, **vermelho** se está fora do ar. A verificação acontece a cada 3 minutos. **Clique no losango** (ou use **Verificar de novo** no ⋮) para verificar na hora.
+
+Endereços `localhost` (ex: um MCP rodando no PC) são verificados pela própria página, porque o servidor roda dentro de um container e não enxerga o `localhost` do PC. Por isso eles só têm status quando o painel está aberto no próprio PC; no celular ficam cinza.
 
 ### Gerenciar links
 
-Passe o mouse sobre um link e clique em **⋮**. Ali você pode abrir, copiar o endereço, fixar ou remover dos favoritos, mover para cima ou para baixo, editar e excluir.
+Passe o mouse sobre um link e clique em **⋮**. Ali você pode abrir, copiar o endereço, fixar ou remover dos favoritos, verificar de novo, mover para cima ou para baixo, editar e excluir.
+
+**Arrastar e soltar**: arraste um link (ou um grupo) para mudar a ordem dentro da categoria, arraste os favoritos para ordenar os favoritos e arraste os botões de um grupo (ex: Local / Homologação / Produção) para ordenar os botões. Os favoritos também têm o **⋮**. A ordem dos favoritos também vale no menu ao lado do relógio. No celular, segure o item por meio segundo e arraste.
+
+### Agrupar links
+
+Quando um mesmo sistema tem vários endereços (local, homologação, produção), dá para mostrar tudo como um item só, com um botão para cada endereço.
+
+1. Edite cada link e preencha o campo **Grupo** com o mesmo nome, por exemplo `N8N`. Os links precisam estar na mesma categoria.
+2. Ao preencher o grupo, aparece o campo **Nome no grupo**: é o texto do botão (ex: `Prod`). Ele vem com uma sugestão, que você pode trocar.
+3. O item mostra o nome do grupo e, embaixo, um botão por link, no estilo das portas do Docker. Cada botão tem o próprio losango de status.
+
+**Favoritos**: o grupo é favorito inteiro. Fixar ou remover qualquer link do grupo (ou usar o ⋮ do grupo) vale para todos, e nos favoritos o grupo aparece uma vez só, com os botões.
+
+No **⋮** do grupo você edita cada link, fixa ou remove dos favoritos, adiciona outro ao grupo ou desfaz o grupo. Na busca, os links continuam aparecendo um por um.
 
 ### Categorias
 
@@ -309,8 +325,9 @@ Dois complementos opcionais para o ambiente **GNOME** (Ubuntu, Fedora…). Eles 
 ### Ícone ao lado do relógio (extensão do GNOME Shell)
 
 - **Clique esquerdo**: abre o painel. Usa o app próprio abaixo, se estiver instalado; senão, o navegador.
-- **Clique direito**: menu rápido com busca, favoritos, categorias, projetos Docker (com Subir/Reiniciar/Parar) e pastas de documentação.
-- **Número no ícone**: quantos containers estão rodando.
+- **Clique direito**: menu enxuto com os favoritos e os projetos Docker (cada projeto abre os containers e as ações Subir/Reiniciar/Parar). Para buscar ou ver o resto, use o painel.
+- **Fechar**, no fim do menu: tira o ícone da barra, e ele continua fora mesmo depois de reiniciar o computador. Para trazer de volta, abra o app Vinco (pela busca de apps, por exemplo).
+- **Número no ícone**: quantos projetos estão rodando. Um projeto compose conta 1, mesmo com vários containers; um container fora de projeto também conta 1.
 
 Para instalar:
 

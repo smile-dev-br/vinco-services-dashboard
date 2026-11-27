@@ -50,6 +50,17 @@ function openExternal(uri) {
 
 const sameOrigin = uri => originOf(uri) === ORIGIN;
 
+// Traz o ícone de volta para o lado do relógio: a extensão pode ter sido fechada pelo menu dela.
+// Se ela já estiver ativa ou não estiver instalada, não muda nada.
+const EXTENSION_UUID = 'vinco@vinco';
+function showPanelIcon() {
+    Gio.DBus.session.call('org.gnome.Shell.Extensions', '/org/gnome/Shell/Extensions', 'org.gnome.Shell.Extensions',
+        'EnableExtension', new GLib.Variant('(s)', [EXTENSION_UUID]), null, Gio.DBusCallFlags.NONE, -1, null,
+        (conn, res) => {
+            try { conn.call_finish(res); } catch { /* fora do GNOME Shell */ }
+        });
+}
+
 const OFFLINE_HTML = `<!doctype html><html lang="pt-BR"><meta charset="utf-8">
 <style>
   :root { color-scheme: light dark; }
@@ -76,6 +87,7 @@ const PainelApp = GObject.registerClass(class PainelApp extends Adw.Application 
         this.connect('command-line', (_app, cmdline) => {
             // Aceita uma URL do painel como argumento (a extensão usa para abrir um documento)
             const url = cmdline.get_arguments().slice(1).find(a => /^https?:\/\//i.test(a));
+            showPanelIcon();
             this.activate();
             if (url && sameOrigin(url))
                 this._webview.load_uri(url);

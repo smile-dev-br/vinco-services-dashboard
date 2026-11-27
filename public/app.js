@@ -6,6 +6,8 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
 
+// Estado do arrastar e soltar (ver "Arrastar e soltar")
+const drag = { active: false, pending: null, suppressUntil: 0 };
 const COLORS = {
   coral: '#FF6B6B', sky: '#87CEEB', sage: '#A8D5BA', crease: '#F0C987', steel: '#4A4A4A', fold: '#B0B0B0',
 };
@@ -92,6 +94,8 @@ const prettify = (v) => String(v || '').replace(/[-_.]+/g, ' ').replace(/\s+/g, 
 const containerLabel = (c) => c.alias || (c.project && c.service ? prettify(c.service) : c.name);
 const catOf = (id) => state.categories.find((c) => c.id === id);
 const isExternal = (href) => /^https?:\/\//i.test(href);
+// Losango de status de um link: clicar verifica de novo
+const healthDot = (l, h) => (h ? `<span class="dot ${h.cls}" data-recheck="${l.id}" title="${esc(h.title)} · clique para verificar de novo"></span>` : '');
 const linkAttrs = (href) => (isExternal(href) ? `href="${esc(href)}" target="_blank" rel="noopener"` : `href="${esc(href)}"`);
 
 function linkHealth(link) {
@@ -105,8 +109,9 @@ function linkHealth(link) {
   }
   const h = state.health[url];
   if (!isExternal(url)) return null;
+  if (isLocalUrl(url) && !onThisPc()) return { cls: 'idle', title: 'Endereço do PC: verificado só no próprio PC' };
   if (!h) return { cls: 'idle', title: 'Verificando…' };
-  if (h.ok) return { cls: h.ms > 2500 ? 'warn' : 'ok', title: `HTTP ${h.code} · ${h.ms} ms` };
+  if (h.ok) return { cls: h.ms > 2500 ? 'warn' : 'ok', title: `${h.code ? `HTTP ${h.code}` : 'Respondeu'} · ${h.ms} ms` };
   return { cls: 'err', title: h.code ? `HTTP ${h.code}` : `Sem resposta (${h.error || 'offline'})` };
 }
 
@@ -156,6 +161,50 @@ async function loadDocs(fresh = false) {
 }
 async function loadHealth() {
   try { state.health = await api('/api/health'); render(false); } catch { /* sem rede */ }
+  await checkLocalLinks();
+}
+
+// Endereços "localhost": o servidor roda num container e não alcança o PC, então quem verifica é a página.
+// Só faz sentido quando a página está aberta no próprio PC (no celular, localhost seria o celular).
+const isLocalUrl = (u) => /^https?:\/\/(localhost|127(\.\d+){3}|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(u);
+const onThisPc = () => /^(localhost|127(\.\d+){3}|\[::1\])$/.test(location.hostname);
+
+async function probeLocal(url) {
+  const t0 = performance.now();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    // no-cors: não dá para ler a resposta, mas dá para saber se o endereço respondeu
+    await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
+    return { ok: true, code: null, ms: Math.round(performance.now() - t0) };
+  } catch (e) {
+    return { ok: false, code: 0, ms: Math.round(performance.now() - t0), error: e.name === 'AbortError' ? 'timeout' : 'offline' };
+  } finally { clearTimeout(timer); }
+}
+
+async function checkLocalLinks() {
+  if (!onThisPc()) return;
+  const urls = [...new Set(state.links.map((l) => l.url.trim()).filter(isLocalUrl))];
+  if (!urls.length) return;
+  const results = await Promise.all(urls.map(async (u) => [u, await probeLocal(u)]));
+  state.health = { ...state.health, ...Object.fromEntries(results) };
+  render(false);
+}
+
+// Verificar de novo um link (clique no losango ou "Verificar de novo" no menu)
+async function recheck(l) {
+  const url = l.url.trim();
+  if (/^:\d+/.test(url)) { await loadDocker(); render(false); return toast('Status atualizado'); }
+  if (!isExternal(url)) return;
+  if (isLocalUrl(url) && !onThisPc()) return toast('Endereço do PC: só dá para verificar no próprio PC', 'err');
+  state.health = { ...state.health, [url]: undefined };
+  render(false);
+  try {
+    const r = isLocalUrl(url) ? await probeLocal(url) : (await api(`/api/health?url=${encodeURIComponent(url)}`))[url];
+    state.health = { ...state.health, [url]: r };
+    render(false);
+    toast(r.ok ? `${l.name}: no ar` : `${l.name}: continua sem resposta`, r.ok ? undefined : 'err');
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -164,6 +213,7 @@ async function loadHealth() {
 let lastSignature = '';
 
 function render(animate = true) {
+  if (drag.active) return; // redesenha ao soltar
   renderNav();
   renderStats();
   renderChips();
@@ -210,7 +260,7 @@ function renderNav() {
     `<button type="button" class="side-item${f === filter ? ' active' : ''}" data-filter="${filter}">${ico}${esc(label)}${extra}</button>`;
   $('#sideNav').innerHTML = [
     item('all', icon('grid'), 'Painel'),
-    item('fav', icon('star'), 'Favoritos', `<span class="count">${state.links.filter((l) => l.pinned).length}</span>`),
+    item('fav', icon('star'), 'Favoritos', `<span class="count">${favItems().length}</span>`),
     '<div class="side-label">Categorias</div>',
     ...state.categories.map((c) => item(`cat:${c.id}`, `<span class="swatch" style="background:${COLORS[c.color] || COLORS.coral}"></span>`, c.name, `<span class="count">${count(c.id)}</span>`)),
     '<div class="side-label">Sistema</div>',
@@ -236,20 +286,57 @@ function renderStats() {
   $('#statLinks').textContent = state.links.length;
 }
 
+// Favoritos na ordem própria (arrastar e soltar). Um grupo aparece uma vez só, com um botão por link
+function favItems() {
+  const pinned = state.links.filter((l) => l.pinned)
+    .sort((a, b) => a.fav_position - b.fav_position || a.position - b.position || a.id - b.id);
+  const seen = new Set();
+  const items = [];
+  pinned.forEach((l) => {
+    const k = groupKey(l);
+    if (k) {
+      const key = `${l.category_id}|${k}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const members = state.links.filter((x) => x.category_id === l.category_id && groupKey(x) === k);
+      if (members.length > 1) return items.push({ group: l.group_name.trim(), cat: l.category_id, links: members });
+    }
+    items.push({ link: l });
+  });
+  return items;
+}
+
 function renderFavorites(animate) {
   const show = state.filter === 'all' || state.filter === 'fav';
-  const favs = show ? state.links.filter((l) => l.pinned) : [];
-  const tiles = favs.map((l, i) => {
+  const items = show ? favItems() : [];
+  const delay = (i) => `animation-delay:${animate ? i * 50 : 0}ms${animate ? '' : ';animation:none;opacity:1'}`;
+  const tiles = items.map((it, i) => {
+    if (it.group) {
+      const c = catOf(it.cat);
+      return `<div class="fav fav-group" data-sort="${sortIds(it.links)}" style="--cat:${COLORS[c?.color] || COLORS.coral};${delay(i)}">
+        <div class="fav-main">
+          <span class="mono-tile" style="${tileStyle(c?.color)}">${esc(initials(it.group))}</span>
+          <div><div class="fav-name">${esc(it.group)}</div>${envButtons(it.links)}</div>
+        </div>
+        ${groupMore(it)}
+      </div>`;
+    }
+    const l = it.link;
     const c = catOf(l.category_id);
     const href = resolveUrl(l);
     const h = linkHealth(l);
-    return `<a class="fav" ${linkAttrs(href)} data-link="${l.id}" style="--cat:${COLORS[c?.color] || COLORS.coral};animation-delay:${animate ? i * 50 : 0}ms${animate ? '' : ';animation:none;opacity:1'}">
-      <span class="mono-tile" style="${tileStyle(c?.color)}">${esc(initials(l.name))}</span>
-      <div><div class="fav-name">${esc(l.name)}</div><div class="fav-host">${esc(c?.name || '')} · ${esc(hostOf(l.url))}</div></div>
-      ${h ? `<span class="dot ${h.cls}" title="${esc(h.title)}"></span>` : ''}
-    </a>`;
+    return `<div class="fav" data-sort="${l.id}" style="--cat:${COLORS[c?.color] || COLORS.coral};${delay(i)}">
+      <a class="fav-main" ${linkAttrs(href)} data-link="${l.id}">
+        <span class="mono-tile" style="${tileStyle(c?.color)}">${esc(initials(l.name))}</span>
+        <div><div class="fav-name">${esc(l.name)}</div><div class="fav-host" title="${esc(hostOf(l.url))}">${esc(c?.name || '')} · ${esc(hostOf(l.url))}</div></div>
+      </a>
+      ${healthDot(l, h)}
+      <button type="button" class="icon-btn more" data-menu="link" data-id="${l.id}" aria-label="Ações de ${esc(l.name)}" aria-haspopup="menu">${icon('more')}</button>
+    </div>`;
   }).join('');
-  $('#favorites').innerHTML = favs.length ? `<div class="section-label fav-label">${icon('star')}Favoritos <span class="section-count mono">${favs.length}</span></div>${tiles}` : '';
+  const box = $('#favorites');
+  box.dataset.sortList = 'fav';
+  box.innerHTML = items.length ? `<div class="section-label fav-label">${icon('star')}Favoritos <span class="section-count mono">${items.length}</span></div>${tiles}` : '';
 }
 
 function emptyCard(ico, title, text, action = '') {
@@ -259,16 +346,16 @@ function emptyCard(ico, title, text, action = '') {
 function linkRow(l, color) {
   const href = resolveUrl(l);
   const h = linkHealth(l);
-  return `<li class="row" data-link="${l.id}">
+  return `<li class="row" data-link="${l.id}" data-sort="${l.id}">
     <a class="row-main" ${linkAttrs(href)} data-link="${l.id}">
       <span class="mono-tile" style="${tileStyle(color)}">${esc(initials(l.name))}</span>
       <span class="row-text">
         <span class="row-name"><span>${esc(l.name)}</span>${l.pinned ? icon('star', 'pin') : ''}</span>
-        <span class="row-sub">${esc(l.description || hostOf(l.url))}</span>
+        <span class="row-sub" title="${esc(l.description ? `${l.description}\n${hostOf(l.url)}` : hostOf(l.url))}">${esc(l.description || hostOf(l.url))}</span>
       </span>
     </a>
     ${l.type !== 'url' ? `<span class="tag ${l.type}">${TYPE_LABEL[l.type]}</span>` : ''}
-    ${h ? `<span class="dot ${h.cls}" title="${esc(h.title)}"></span>` : ''}
+    ${healthDot(l, h)}
     <button type="button" class="icon-btn more" data-menu="link" data-id="${l.id}" aria-label="Ações de ${esc(l.name)}" aria-haspopup="menu">${icon('more')}</button>
   </li>`;
 }
@@ -277,17 +364,81 @@ function linkRow(l, color) {
 function linkTile(l, color) {
   const href = resolveUrl(l);
   const h = linkHealth(l);
-  return `<div class="ltile" style="--cat:${COLORS[color] || COLORS.coral}">
+  return `<div class="ltile" data-sort="${l.id}" style="--cat:${COLORS[color] || COLORS.coral}">
     <a class="ltile-main" ${linkAttrs(href)} data-link="${l.id}">
       <span class="mono-tile big" style="${tileStyle(color)}">${esc(initials(l.name))}</span>
       <span class="ltile-text">
         <span class="ltile-name"><span>${esc(l.name)}</span>${l.pinned ? icon('star', 'pin') : ''}</span>
         ${l.description ? `<span class="ltile-sub">${esc(l.description)}</span>` : ''}
-        <span class="ltile-host mono">${esc(hostOf(l.url))}</span>
+        <span class="ltile-host mono" title="${esc(hostOf(l.url))}">${esc(hostOf(l.url))}</span>
       </span>
     </a>
-    ${h ? `<span class="dot ${h.cls}" title="${esc(h.title)}"></span>` : ''}
+    ${healthDot(l, h)}
     <button type="button" class="icon-btn more" data-menu="link" data-id="${l.id}" aria-label="Ações de ${esc(l.name)}" aria-haspopup="menu">${icon('more')}</button>
+  </div>`;
+}
+
+/* ---------- Links agrupados (ex: N8N Local / Dev / Prod) ---------- */
+const groupKey = (l) => (l.group_name || '').trim().toLowerCase();
+
+// Nome do botão dentro do grupo: o que o usuário escreveu em "Nome no grupo" (sem isso, o nome do link)
+const envLabel = (l) => (l.group_label || '').trim() || l.name;
+
+// Sugestão para "Nome no grupo" no formulário: o nome sem o grupo no começo ("N8N Dev" no grupo "N8N" -> "Dev")
+function suggestLabel(name, group) {
+  const g = group.trim();
+  const rest = g && name.toLowerCase().startsWith(g.toLowerCase()) ? name.slice(g.length).replace(/^[\s\-–—·:|/]+/, '') : '';
+  return rest || name;
+}
+
+// Links na ordem, com os do mesmo grupo juntos na posição do primeiro. Grupo com um link só continua link normal
+function linkItems(links) {
+  const count = new Map();
+  links.forEach((l) => { const k = groupKey(l); if (k) count.set(k, (count.get(k) || 0) + 1); });
+  const seen = new Map();
+  const items = [];
+  links.forEach((l) => {
+    const k = groupKey(l);
+    if (!k || count.get(k) < 2) return items.push({ link: l });
+    if (seen.has(k)) return seen.get(k).links.push(l);
+    const g = { group: l.group_name.trim(), cat: l.category_id, links: [l] };
+    seen.set(k, g);
+    items.push(g);
+  });
+  return items;
+}
+
+// Um botão por link do grupo, no estilo das portas do Docker, com o status de cada endereço
+function envButtons(links) {
+  return `<span class="envs" data-sort-list="group">${links.map((l) => {
+    const h = linkHealth(l);
+    const tip = [l.name, hostOf(l.url), h?.title].filter(Boolean).join(' · ');
+    return `<a class="env" ${linkAttrs(resolveUrl(l))} data-link="${l.id}" data-sort="${l.id}" title="${esc(tip)}">${h ? `<span class="dot ${h.cls}" data-recheck="${l.id}"></span>` : ''}${esc(envLabel(l))}</a>`;
+  }).join('')}</span>`;
+}
+
+const groupMore = (g) => `<button type="button" class="icon-btn more" data-menu="group" data-id="${g.cat}|${esc(g.group)}" aria-label="Ações do grupo ${esc(g.group)}" aria-haspopup="menu">${icon('more')}</button>`;
+const groupPin = (g) => (g.links.some((l) => l.pinned) ? icon('star', 'pin') : '');
+
+const sortIds = (links) => links.map((l) => l.id).join(',');
+
+function groupRow(g, color) {
+  return `<li class="row grouped" data-sort="${sortIds(g.links)}">
+    <div class="row-main">
+      <span class="mono-tile" style="${tileStyle(color)}">${esc(initials(g.group))}</span>
+      <span class="row-text"><span class="row-name"><span>${esc(g.group)}</span>${groupPin(g)}</span>${envButtons(g.links)}</span>
+    </div>
+    ${groupMore(g)}
+  </li>`;
+}
+
+function groupTile(g, color) {
+  return `<div class="ltile grouped" data-sort="${sortIds(g.links)}" style="--cat:${COLORS[color] || COLORS.coral}">
+    <div class="ltile-main">
+      <span class="mono-tile big" style="${tileStyle(color)}">${esc(initials(g.group))}</span>
+      <span class="ltile-text"><span class="ltile-name"><span>${esc(g.group)}</span>${groupPin(g)}</span>${envButtons(g.links)}</span>
+    </div>
+    ${groupMore(g)}
   </div>`;
 }
 
@@ -295,8 +446,8 @@ function categoryTiles(c) {
   const links = state.links.filter((l) => l.category_id === c.id);
   return `<div class="section-label">${icon(c.icon)}${esc(c.name)} <span class="section-count mono">${links.length}</span>
       <button type="button" class="icon-btn" data-menu="cat" data-id="${c.id}" aria-label="Ações da categoria ${esc(c.name)}">${icon('more')}</button></div>
-    <div class="link-tiles">
-      ${links.map((l) => linkTile(l, c.color)).join('')}
+    <div class="link-tiles" data-sort-list="cat:${c.id}">
+      ${linkItems(links).map((it) => (it.link ? linkTile(it.link, c.color) : groupTile(it, c.color))).join('')}
       <button type="button" class="ltile ltile-add" data-action="new-link" data-cat="${c.id}">${icon('plus')}Adicionar link</button>
     </div>`;
 }
@@ -313,7 +464,7 @@ function categoryCard(c, filterFn = () => true) {
         <button type="button" class="icon-btn" data-menu="cat" data-id="${c.id}" aria-label="Ações da categoria ${esc(c.name)}">${icon('more')}</button>
       </div>
     </div>
-    ${links.length ? `<ul class="rows">${links.map((l) => linkRow(l, c.color)).join('')}</ul>`
+    ${links.length ? `<ul class="rows" data-sort-list="cat:${c.id}">${linkItems(links).map((it) => (it.link ? linkRow(it.link, c.color) : groupRow(it, c.color))).join('')}</ul>`
       : `<div class="card-empty">${icon('link')}Nenhum link aqui ainda.<br><button type="button" data-action="new-link" data-cat="${c.id}">Adicionar o primeiro</button></div>`}
   </div>`;
 }
@@ -569,13 +720,39 @@ function linkMenu(anchor, id) {
     { icon: 'external', label: 'Abrir', run: () => openLink(l) },
     { icon: 'copy', label: 'Copiar endereço', run: () => copy(new URL(href, location.href).href) },
     { icon: 'star', label: l.pinned ? 'Remover dos favoritos' : 'Fixar nos favoritos', run: () => togglePin(l) },
-    '-',
   ];
+  if (isExternal(l.url.trim()) || /^:\d+/.test(l.url.trim())) items.push({ icon: 'restart', label: 'Verificar de novo', run: () => recheck(l) });
+  items.push('-');
   if (idx > 0) items.push({ icon: 'up', label: 'Mover para cima', run: () => moveLink(l, -1) });
   if (idx < siblings.length - 1) items.push({ icon: 'down', label: 'Mover para baixo', run: () => moveLink(l, 1) });
   items.push({ icon: 'edit', label: 'Editar', run: () => openLinkModal(l) });
   items.push({ icon: 'trash', label: 'Excluir', danger: true, run: () => deleteLink(l) });
   openMenu(anchor, l.name, items);
+}
+
+function groupMenu(anchor, id) {
+  const sep = id.indexOf('|');
+  const cat = Number(id.slice(0, sep));
+  const key = id.slice(sep + 1).trim().toLowerCase();
+  const links = state.links.filter((l) => l.category_id === cat && groupKey(l) === key);
+  if (!links.length) return;
+  const group = links[0].group_name.trim();
+  const items = links.map((l) => ({ icon: 'edit', label: `Editar ${envLabel(l)}`, run: () => openLinkModal(l) }));
+  items.push('-');
+  const pinned = links.some((l) => l.pinned);
+  items.push({ icon: 'star', label: pinned ? 'Remover dos favoritos' : 'Fixar nos favoritos', run: () => togglePin(links[0], !pinned) });
+  items.push({ icon: 'plus', label: 'Adicionar ao grupo', run: () => openLinkModal(null, { category_id: cat, group_name: group, pinned }) });
+  items.push({ icon: 'x', label: 'Desfazer grupo', run: () => ungroup(links) });
+  openMenu(anchor, group, items);
+}
+
+async function ungroup(links) {
+  try {
+    await Promise.all(links.map((l) => api(`/api/links/${l.id}`, { method: 'PUT', body: { ...l, group_name: '' } })));
+    await loadState();
+    render(false);
+    toast('Grupo desfeito');
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 function containerMenu(anchor, id) {
@@ -669,12 +846,13 @@ function openLink(l) {
   else location.href = href;
 }
 
-async function togglePin(l) {
+// Num grupo, o servidor fixa ou remove o grupo inteiro
+async function togglePin(l, pinned = !l.pinned) {
   try {
-    await api(`/api/links/${l.id}`, { method: 'PATCH', body: { pinned: !l.pinned } });
-    l.pinned = l.pinned ? 0 : 1;
+    await api(`/api/links/${l.id}`, { method: 'PATCH', body: { pinned } });
+    await loadState();
     render(false);
-    toast(l.pinned ? 'Fixado nos favoritos' : 'Removido dos favoritos');
+    toast(pinned ? 'Fixado nos favoritos' : 'Removido dos favoritos');
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -1134,6 +1312,9 @@ function wikiRender() {
 
   const frame = $('#wikiFrame');
   const has = wiki.selected != null;
+  // Sem pastas, a coluna some: o convite grande para adicionar ocupa a área toda
+  $('.wiki-side').hidden = !state.sources.length;
+  $('#wiki').classList.toggle('no-sources', !state.sources.length);
   frame.hidden = !has;
   $('#wikiEmpty').hidden = has;
   $('#wikiBar').hidden = !has;
@@ -1206,6 +1387,11 @@ function openLinkModal(link = null, preset = {}) {
   form.url.value = v.url || '';
   form.type.value = v.type || 'url';
   form.description.value = v.description || '';
+  form.group_name.value = v.group_name || '';
+  form.group_label.value = v.group_label || '';
+  syncGroupLabel();
+  $('#groupList').innerHTML = [...new Set(state.links.map((x) => x.group_name).filter(Boolean))].sort()
+    .map((g) => `<option value="${esc(g)}">`).join('');
   form.pinned.checked = !!v.pinned;
   form.category_id.value = String(v.category_id || currentCat || guessCategory(v.type) || state.categories[0].id);
   $('#linkModalTitle').textContent = link ? 'Editar link' : 'Novo link';
@@ -1213,6 +1399,16 @@ function openLinkModal(link = null, preset = {}) {
   $('#linkModal').showModal();
   setTimeout(() => (link ? form.url : form.name).focus(), 50);
 }
+
+// "Nome no grupo" só aparece com grupo preenchido, e vem com uma sugestão que o usuário pode trocar
+function syncGroupLabel() {
+  const form = $('#linkForm');
+  const group = form.group_name.value.trim();
+  $('#fGroupLabelField').hidden = !group;
+  if (group && !form.group_label.value.trim()) form.group_label.value = suggestLabel(form.name.value.trim(), group);
+}
+$('#fGroup').addEventListener('change', syncGroupLabel);
+$('#fGroup').addEventListener('blur', syncGroupLabel);
 
 function guessCategory(type) {
   if (type === 'doc' || type === 'file') return state.categories.find((c) => /doc|wiki/i.test(c.name))?.id;
@@ -1229,6 +1425,8 @@ $('#linkForm').addEventListener('submit', async (e) => {
     type: form.type.value,
     category_id: Number(form.category_id.value),
     description: form.description.value.trim(),
+    group_name: form.group_name.value.trim(),
+    group_label: form.group_name.value.trim() ? form.group_label.value.trim() : '',
     pinned: form.pinned.checked,
   };
   if (/^\d{2,5}(\/|$)/.test(body.url)) body.url = ':' + body.url;
@@ -1407,6 +1605,120 @@ $('#docBody').addEventListener('click', (e) => {
 });
 
 /* ------------------------------------------------------------------ */
+/* Arrastar e soltar (links da categoria e favoritos)                  */
+/* ------------------------------------------------------------------ */
+// Itens com [data-sort="ids"] dentro de uma lista [data-sort-list]. Mouse: arrasta ao mover 6px.
+// Toque: segura 350 ms e arrasta (sem segurar, a página rola normalmente).
+const sortKeys = (list) => [...list.children].filter((el) => el.dataset.sort).map((el) => el.dataset.sort);
+
+document.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || !e.isPrimary || drag.active) return;
+  const item = e.target.closest('[data-sort]');
+  const list = item?.parentElement;
+  if (!item || !list?.dataset.sortList || e.target.closest('button, input, select, textarea')) return;
+  const st = { item, list, x: e.clientX, y: e.clientY, pid: e.pointerId, touch: e.pointerType !== 'mouse', timer: 0 };
+  drag.pending = st;
+  if (st.touch) st.timer = setTimeout(() => { if (drag.pending === st) startDrag(st); }, 350);
+});
+
+document.addEventListener('pointermove', (e) => {
+  const st = drag.pending;
+  if (!st || e.pointerId !== st.pid) return;
+  if (!drag.active) {
+    const dist = Math.hypot(e.clientX - st.x, e.clientY - st.y);
+    if (st.touch) { if (dist > 10) cancelDrag(); return; } // mexeu antes de segurar: é rolagem
+    if (dist < 6) return;
+    startDrag(st);
+  }
+  moveDrag(st, e.clientX, e.clientY);
+});
+document.addEventListener('pointerup', () => endDrag());
+document.addEventListener('pointercancel', () => endDrag());
+// Durante o arrasto no celular, a página não rola
+document.addEventListener('touchmove', (e) => { if (drag.active) e.preventDefault(); }, { passive: false });
+document.addEventListener('contextmenu', (e) => { if (drag.active || drag.pending?.touch) e.preventDefault(); });
+// O navegador não arrasta o link como texto/URL
+document.addEventListener('dragstart', (e) => { if (e.target.closest?.('[data-sort]')) e.preventDefault(); });
+// O clique que acontece ao soltar não abre o link
+document.addEventListener('click', (e) => {
+  if (Date.now() < drag.suppressUntil) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+
+function startDrag(st) {
+  clearTimeout(st.timer);
+  drag.active = true;
+  closeMenu();
+  const r = st.item.getBoundingClientRect();
+  st.dx = st.x - r.left;
+  st.dy = st.y - r.top;
+  st.before = sortKeys(st.list).join('|');
+  const ghost = st.item.cloneNode(true);
+  ghost.classList.add('drag-ghost');
+  ghost.style.width = `${r.width}px`;
+  ghost.style.height = `${r.height}px`;
+  document.body.appendChild(ghost);
+  st.ghost = ghost;
+  st.item.classList.add('drag-src');
+  document.body.classList.add('is-dragging');
+  window.getSelection()?.removeAllRanges();
+  if (st.touch) navigator.vibrate?.(10);
+  moveDrag(st, st.x, st.y);
+}
+
+function moveDrag(st, x, y) {
+  st.ghost.style.transform = `translate(${x - st.dx}px, ${y - st.dy}px)`;
+  const over = document.elementFromPoint(x, y)?.closest('[data-sort]');
+  if (over && over !== st.item && over.parentElement === st.list) {
+    const items = [...st.list.children];
+    if (items.indexOf(st.item) < items.indexOf(over)) over.after(st.item); else over.before(st.item);
+  }
+  // Rola a página perto das bordas
+  if (y < 70) window.scrollBy(0, -14); else if (y > window.innerHeight - 70) window.scrollBy(0, 14);
+}
+
+function cancelDrag() {
+  clearTimeout(drag.pending?.timer);
+  drag.pending = null;
+}
+
+function endDrag() {
+  const st = drag.pending;
+  cancelDrag();
+  if (!st || !drag.active) return;
+  drag.active = false;
+  st.ghost.remove();
+  st.item.classList.remove('drag-src');
+  document.body.classList.remove('is-dragging');
+  drag.suppressUntil = Date.now() + 400;
+  if (sortKeys(st.list).join('|') !== st.before) saveOrder(st.list);
+}
+
+async function saveOrder(list) {
+  const groups = sortKeys(list).map((k) => k.split(',').map(Number));
+  const kind = list.dataset.sortList;
+  try {
+    if (kind === 'group') {
+      // Nova ordem dos botões do grupo: os links do grupo trocam de lugar entre si, o resto da categoria fica igual
+      const ids = groups.flat();
+      const first = state.links.find((x) => x.id === ids[0]);
+      const cat = state.links.filter((x) => x.category_id === first.category_id);
+      const slots = new Set(ids);
+      let k = 0;
+      const order = cat.map((x) => (slots.has(x.id) ? ids[k++] : x.id));
+      await api('/api/links/order', { method: 'PUT', body: { ids: order } });
+    } else if (kind === 'fav') {
+      groups.forEach((ids, i) => ids.forEach((id) => { const l = state.links.find((x) => x.id === id); if (l) l.fav_position = i; }));
+      await api('/api/links/fav-order', { method: 'PUT', body: { order: groups } });
+    } else {
+      const ids = groups.flat();
+      await api('/api/links/order', { method: 'PUT', body: { ids } });
+    }
+    await loadState();
+  } catch (e) { toast(e.message, 'err'); }
+  render(false);
+}
+
+/* ------------------------------------------------------------------ */
 /* Busca (paleta de comandos)                                          */
 /* ------------------------------------------------------------------ */
 let paletteItems = [];
@@ -1536,6 +1848,13 @@ async function refreshAll(btn) {
 }
 
 document.addEventListener('click', (e) => {
+  // Losango de status: verifica o link de novo (sem abrir o link)
+  const rc = e.target.closest('[data-recheck]');
+  if (rc) {
+    e.preventDefault();
+    const l = state.links.find((x) => x.id === Number(rc.dataset.recheck));
+    return l && recheck(l);
+  }
   // Arquivos de texto abrem no leitor interno
   const docLink = e.target.closest('a[data-doc]');
   if (docLink && !e.ctrlKey && !e.metaKey && !e.shiftKey && TEXT_EXT.test(docLink.dataset.doc) && !docLink.closest('#docBody')) {
@@ -1566,6 +1885,7 @@ document.addEventListener('click', (e) => {
     if (menuAnchor === m) return closeMenu();
     const id = m.dataset.id;
     if (m.dataset.menu === 'link') return linkMenu(m, Number(id));
+    if (m.dataset.menu === 'group') return groupMenu(m, id);
     if (m.dataset.menu === 'container') return containerMenu(m, id);
     if (m.dataset.menu === 'project') return projectMenu(m, id);
     if (m.dataset.menu === 'doc') return docMenu(m, id);
