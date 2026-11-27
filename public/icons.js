@@ -53,6 +53,8 @@ window.ICONS = {
   upload: '<path d="M12 15V4M7 9l5-5 5 5"/><path d="M4 19h16"/>',
   plug: '<path d="M9 3v5M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0Z"/><path d="M12 17v4"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
+  note: '<path d="M4 4h16v10l-6 6H4Z"/><path d="M14 20v-6h6"/><path d="M8 9h8M8 13h4"/>',
+  checklist: '<path d="m4 6 2 2 3-3M4 13l2 2 3-3"/><path d="M12 7h8M12 14h8M5 20h15"/>',
   tree: '<path d="M4 4h6v5H4ZM14 15h6v5h-6ZM14 4h6v5h-6Z"/><path d="M7 9v8.5h7M10 6.5h4"/>',
 };
 

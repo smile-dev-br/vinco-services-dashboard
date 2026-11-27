@@ -1,0 +1,101 @@
+/* Vinco · visual para páginas de plugin.
+   Inclua na página do plugin:  <link rel="stylesheet" href="/plugin-sdk.css">
+   O tema (claro/escuro) é aplicado sozinho pelo plugin-sdk.js, igual ao do painel. */
+@import url("/fonts/fonts.css");
+
+:root {
+  --paper: #FAFAFA;
+  --fold-shadow: #B0B0B0;
+  --ink: #1A1A1A;
+  --coral: #FF6B6B;
+  --sky: #87CEEB;
+  --sage: #A8D5BA;
+  --crease: #F0C987;
+  --steel: #4A4A4A;
+  --bg: #EEEDE9;
+  --surface: #FAFAFA;
+  --surface-2: #F2F1ED;
+  --surface-3: #E7E5E0;
+  --border: #DDDAD4;
+  --text: #1A1A1A;
+  --muted: #4A4A4A;
+  --subtle: #7C7A76;
+  --accent: #FF6B6B;
+  --accent-hover: #EB6262;
+  --accent-text: #B93636;
+  --accent-soft: rgba(255, 107, 107, 0.12);
+  --on-accent: #1A1A1A;
+  --fold: #D6D3CC;
+  --ok: #2F8A55;
+  --ok-soft: rgba(168, 213, 186, 0.35);
+  --warn: #A87414;
+  --warn-soft: rgba(240, 201, 135, 0.35);
+  --err: #C93C3C;
+  --err-soft: rgba(255, 107, 107, 0.16);
+  --shadow: rgba(26, 26, 26, 0.07);
+  --font: 'Poppins', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: #141414;
+  --surface: #1D1D1D;
+  --surface-2: #242424;
+  --surface-3: #2E2E2E;
+  --border: #333333;
+  --text: #FAFAFA;
+  --muted: #B0B0B0;
+  --subtle: #858585;
+  --accent-text: #FF8A8A;
+  --accent-soft: rgba(255, 107, 107, 0.14);
+  --fold: #383838;
+  --ok: #8FD1A9;
+  --ok-soft: rgba(168, 213, 186, 0.12);
+  --warn: #F0C987;
+  --warn-soft: rgba(240, 201, 135, 0.12);
+  --err: #FF8A8A;
+  --err-soft: rgba(255, 107, 107, 0.14);
+  --shadow: rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; background: transparent; color: var(--text); font-family: var(--font); font-size: 15px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Botões */
+.v-btn {
+  display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 16px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text); font-weight: 600; font-size: 0.875rem;
+  transition: background-color 200ms var(--ease), border-color 200ms var(--ease);
+}
+.v-btn:hover { background: var(--surface-2); }
+.v-btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.v-btn-primary:hover { background: var(--accent-hover); }
+.v-btn-danger { color: var(--err); border-color: transparent; }
+.v-btn-danger:hover { background: var(--err-soft); }
+.v-icon-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; color: var(--muted); transition: background-color 200ms var(--ease); }
+.v-icon-btn:hover { background: var(--surface-3); color: var(--text); }
+
+/* Campos */
+.v-input {
+  width: 100%; padding: 9px 12px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+  transition: border-color 200ms var(--ease);
+}
+.v-input:focus { outline: none; border-color: var(--accent); }
+
+/* Cartão com a "orelha" dobrada do Vinco */
+.v-card {
+  position: relative; background: var(--surface); border: 1px solid var(--border);
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%);
+  box-shadow: 0 2px 10px var(--shadow);
+}
+.v-card::after { content: ''; position: absolute; top: 0; right: 0; width: 12px; height: 12px; background: linear-gradient(to bottom left, transparent 50%, var(--fold) 50%); }
+
+/* Textos */
+.v-muted { color: var(--muted); }
+.v-subtle { color: var(--subtle); font-size: 0.8125rem; }
+.v-empty { padding: 48px 16px; text-align: center; color: var(--subtle); }

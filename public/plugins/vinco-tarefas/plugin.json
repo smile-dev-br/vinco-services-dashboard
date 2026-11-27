@@ -1,0 +1,9 @@
+{
+  "id": "vinco-tarefas",
+  "name": "Vinco Tarefas",
+  "version": "1.0.0",
+  "description": "Lista simples de tarefas, num item do menu logo abaixo de Favoritos. Marque, reordene e limpe as concluídas.",
+  "author": "Vinco",
+  "icon": "checklist",
+  "page": { "file": "index.html", "title": "Tarefas", "icon": "checklist", "badge": "abertas" }
+}

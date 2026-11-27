@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Post-it</title>
+  <link rel="stylesheet" href="/plugin-sdk.css">
+  <link rel="stylesheet" href="post-it.css">
+</head>
+<body>
+  <header class="bar">
+    <button type="button" class="v-btn v-btn-primary" id="novo">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Nova nota
+    </button>
+    <input type="search" class="v-input busca" id="busca" placeholder="Buscar nas notas…" aria-label="Buscar nas notas">
+    <span class="v-subtle" id="total"></span>
+  </header>
+  <main class="grade" id="grade" aria-live="polite"></main>
+  <p class="v-empty" id="vazio" hidden>Nenhuma nota ainda. Clique em <strong>Nova nota</strong>.</p>
+  <script src="/plugin-sdk.js"></script>
+  <script src="post-it.js"></script>
+</body>
+</html>

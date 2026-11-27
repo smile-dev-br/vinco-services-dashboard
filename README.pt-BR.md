@@ -12,6 +12,7 @@ O Vinco é um pequeno app web que você roda no seu computador com o Docker. Ele
 - **Os seus containers Docker, detectados automaticamente.** Eles aparecem agrupados por projeto, com o status e as portas clicáveis. Dá também para iniciar, parar e reiniciar containers, e rodar comandos `docker compose` nos seus projetos vendo a saída ao vivo.
 - **A sua documentação em Markdown como uma wiki.** Você aponta uma pasta cheia de `.md` e ela abre ao lado do menu, com árvore de pastas, busca e índice. Vídeos, PDFs, JSON e imagens abrem no mesmo lugar.
 - **Busca por tudo com `Ctrl + K`.**
+- **Plugins** que você liga e desliga: notas (Post-it), lista de tarefas, atualização com um clique e mais. Dá para instalar plugins de outras pessoas por `.zip`, que rodam isolados, e criar o seu.
 
 Funciona também no celular. E no Linux com GNOME há, como opcionais, um ícone ao lado do relógio e um app com janela própria.
 
@@ -24,14 +25,15 @@ Funciona também no celular. E no Linux com GNOME há, como opcionais, um ícone
 3. [Usando o painel](#3-usando-o-painel)
 4. [Projetos Docker](#4-projetos-docker)
 5. [Documentação como wiki](#5-documentação-como-wiki)
-6. [Abrir no celular](#6-abrir-no-celular)
-7. [Extras para Linux/GNOME: ícone ao lado do relógio e app próprio](#7-extras-para-linuxgnome)
-8. [Todas as configurações](#8-todas-as-configurações)
-9. [Atualizar, parar, fazer backup e desinstalar](#9-atualizar-parar-fazer-backup-e-desinstalar)
-10. [Segurança: leia, por favor](#10-segurança-leia-por-favor)
-11. [Problemas comuns](#11-problemas-comuns)
-12. [Como é feito](#12-como-é-feito)
-13. [Contribuindo e licença](#13-contribuindo-e-licença)
+6. [Plugins](#6-plugins)
+7. [Abrir no celular](#7-abrir-no-celular)
+8. [Extras para Linux/GNOME: ícone ao lado do relógio e app próprio](#8-extras-para-linuxgnome)
+9. [Todas as configurações](#9-todas-as-configurações)
+10. [Atualizar, parar, fazer backup e desinstalar](#10-atualizar-parar-fazer-backup-e-desinstalar)
+11. [Segurança: leia, por favor](#11-segurança-leia-por-favor)
+12. [Problemas comuns](#12-problemas-comuns)
+13. [Como é feito](#13-como-é-feito)
+14. [Contribuindo e licença](#14-contribuindo-e-licença)
 
 ---
 
@@ -179,7 +181,7 @@ Clique em **Configurações**, no rodapé do menu da esquerda (no celular, na en
 - **Salvar e restaurar**: **Baixar cópia** gera um arquivo `.vinco` (texto em YAML) com tudo: categorias, links (com grupos e favoritos), projetos Docker, nomes amigáveis, pastas de documentação e o tema e a tela abertos neste aparelho. Para restaurar, escolha o arquivo: o Vinco mostra o que tem nele e pergunta se é para **Substituir tudo** ou **Mesclar** (só adiciona o que falta). Projetos e pastas de documentação guardam o caminho completo; em outra máquina eles entram, mas só funcionam se o caminho existir lá. Pastas fora da pasta de documentação da máquina (`DOCS_ROOT`) não são importadas. No app de janela, o arquivo vai para a pasta **Downloads**.
 - **Categorias**: criar (nome, ícone e cor), editar, excluir (apaga também os links dela) e arrastar para mudar a ordem.
 - **Organizador**: todos os links numa árvore, como os favoritos do navegador. Categorias são pastas e grupos são subpastas. Arraste links e grupos entre categorias, solte um link sobre um grupo para juntar, tire de lá para separar e arraste as pastas para ordenar as categorias.
-- **Plugins**: em breve.
+- **Plugins**: liga e desliga as ferramentas extras e instala plugins por `.zip`. Veja [6. Plugins](#6-plugins).
 
 Clicar numa categoria no menu da esquerda mostra só os links dela, em blocos grandes.
 
@@ -317,9 +319,66 @@ A tela **Documentação** funciona como um cliente de e-mail:
 
 ---
 
-## 6. Abrir no celular
+## 6. Plugins
 
-Por padrão, só o computador onde o painel roda consegue abri-lo. É a opção mais segura, porque o painel não tem login (veja [Segurança](#10-segurança-leia-por-favor)).
+Plugins acrescentam ferramentas ao Vinco, como as extensões de um navegador.
+
+- Você liga e desliga cada um em **Configurações → Plugins**. Clique no nome do plugin para configurar.
+- **Desligado, um plugin não muda nada no painel.** Desligar também não apaga nada: ao religar, tudo volta como estava.
+- Os plugins que vêm com o Vinco **atualizam junto com ele**.
+- Os plugins de outras pessoas são instalados por um arquivo `.zip` e **rodam isolados**.
+
+### Plugins que vêm com o Vinco
+
+| Plugin | O que faz | Onde aparece |
+|---|---|---|
+| [Vinco Post-it](public/plugins/vinco-post-it/README.md) | Notas rápidas e coloridas. Salvam sozinhas, têm busca, cinco cores e ordem por arrastar. | Item **Post-it** no menu, abaixo de Favoritos, com o número de notas |
+| [Vinco Tarefas](public/plugins/vinco-tarefas/README.md) | Lista simples de tarefas: concluir, reabrir, editar clicando no texto, ordenar arrastando e limpar as concluídas. | Item **Tarefas** no menu, abaixo de Favoritos, com o número de abertas |
+| [Vinco Atualização](public/plugins/vinco-update/README.md) | Mostra a versão instalada, procura uma nova no GitHub e atualiza com um clique. O painel sai do ar por alguns segundos e volta sozinho. | No modal do plugin |
+| [Vinco Docker](public/plugins/vinco-docker/README.md) | Mostra o projeto do próprio Vinco na lista do Docker (que fica escondido por padrão), no modo **Simplificado** (ver logs e renomear) ou **Completo** (todas as ações). | Na lista do Docker |
+
+Notas e tarefas ficam guardadas no Vinco e entram na cópia `.vinco` (Configurações → Salvar e restaurar).
+
+Detalhes da **Vinco Atualização**: ela precisa do Vinco instalado com git e do repositório no GitHub público, e não atualiza se houver alterações locais nos arquivos do Vinco. Quando a versão nova muda o ícone ao lado do relógio ou o app de janela, ela avisa para rodar `./install.sh`.
+
+Detalhes do **Vinco Docker** no modo completo: reiniciar e subir com build rodam num container auxiliar e a tela volta sozinha. Parar ou derrubar desliga o painel, e para religar é preciso rodar `docker compose up -d` na pasta do Vinco.
+
+### Instalar um plugin de outra pessoa
+
+1. **Configurações → Plugins → Instalar plugin (.zip)…** e escolha o arquivo.
+2. O Vinco confere o conteúdo. Se algo estiver fora das regras, ele recusa e diz o motivo.
+3. Ligue o plugin. O item dele aparece no menu, abaixo de Favoritos.
+
+- **Atualizar** um plugin instalado: instale o `.zip` da versão nova. Ela substitui a anterior e mantém os dados.
+- **Remover**: abra o plugin e clique em **Remover plugin**. Os arquivos e os dados dele são apagados. Os plugins que vêm com o Vinco não podem ser removidos, só desligados.
+- Os plugins instalados ficam em `data/plugins/`, então sobrevivem às atualizações do Vinco. O código deles não entra na cópia `.vinco`: guarde o `.zip`.
+
+### Experimentar: o plugin Demo
+
+O arquivo [public/plugins/vinco-demo.zip](public/plugins/vinco-demo.zip) é um plugin de exemplo, pequeno e comentado: uma lista de recados guardada no Vinco. Instale para ver funcionando, ou descompacte para usar de modelo. Com o Vinco rodando, ele também pode ser baixado em `http://localhost:9081/plugins/vinco-demo.zip`.
+
+### Criar o seu plugin
+
+Um plugin é uma pasta com um `plugin.json` (nome, versão, ícone e a página) e uma página `index.html` que carrega o SDK do Vinco (`/plugin-sdk.js` e `/plugin-sdk.css`). Pelo SDK, a página guarda e lê os próprios dados, mostra avisos, pede confirmação e acompanha o tema claro ou escuro. Depois é só compactar a pasta num `.zip`.
+
+O guia completo, com o formato, o SDK, o visual pronto, os limites e como empacotar, está em **[public/plugins/README.md](public/plugins/README.md)**. O `id` de um plugin não pode começar com `vinco-`: esse começo é reservado aos plugins que vêm com o Vinco.
+
+### Segurança dos plugins
+
+A página de um plugin instalado roda **isolada** (num `iframe` com `sandbox`). Ela **não consegue**:
+
+- ler ou mudar a tela do Vinco;
+- falar direto com o servidor do Vinco;
+- ler os cookies ou o armazenamento do navegador do Vinco;
+- ler ou mudar os dados de outro plugin.
+
+Ela só guarda e lê os próprios dados, pedindo ao Vinco. Plugins que mexem no sistema (como o Vinco Docker e a Vinco Atualização) usam permissões que só os plugins que vêm com o Vinco recebem.
+
+---
+
+## 7. Abrir no celular
+
+Por padrão, só o computador onde o painel roda consegue abri-lo. É a opção mais segura, porque o painel não tem login (veja [Segurança](#11-segurança-leia-por-favor)).
 
 Para usar no celular, no mesmo Wi-Fi:
 
@@ -339,7 +398,7 @@ Para usar no celular, no mesmo Wi-Fi:
 
 ---
 
-## 7. Extras para Linux/GNOME
+## 8. Extras para Linux/GNOME
 
 Dois complementos opcionais para o ambiente **GNOME** (Ubuntu, Fedora…). Eles só conversam com o painel em `http://localhost:9081`.
 
@@ -383,7 +442,7 @@ Depois procure **Vinco** na lista de aplicativos. Dá para fixar no dock.
 
 ---
 
-## 8. Todas as configurações
+## 9. Todas as configurações
 
 Tudo fica no arquivo `.env`. Depois de mudar, rode `docker compose up -d`.
 
@@ -399,7 +458,7 @@ Mudou o `VINCO_PORT`? Mude também o `BASE` no topo de `gnome-extension/vinco@vi
 
 ---
 
-## 9. Atualizar, parar, fazer backup e desinstalar
+## 10. Atualizar, parar, fazer backup e desinstalar
 
 | Quero… | Rode, dentro da pasta do projeto |
 |---|---|
@@ -422,10 +481,12 @@ rm -rf ~/.local/share/vinco ~/.config/vinco ~/.cache/vinco
 
 ---
 
-## 10. Segurança: leia, por favor
+## 11. Segurança: leia, por favor
 
 O painel foi feito para **uma pessoa, no próprio computador**. Leve em conta:
 
+- **Plugins de outras pessoas rodam isolados**: não enxergam o painel, os seus dados nem o computador (veja [6. Plugins](#6-plugins)).
+- **Pedidos de outros sites são bloqueados.** Uma página aberta no navegador não consegue mandar alterações "escondidas" para o Vinco (apagar links, restaurar backup…): o servidor só aceita alterações vindas do próprio painel.
 - **Não há login.** Quem alcança a porta consegue usar o painel. Por isso o padrão é `VINCO_BIND=127.0.0.1`. Só abra para a rede (`0.0.0.0`) numa rede de confiança, como o Wi-Fi de casa. **Nunca exponha na internet.**
 - **O acesso ao Docker é poderoso.** O painel monta o `/var/run/docker.sock` para ler e controlar containers, e quem controla o Docker controla o computador. Para só visualizar, use `DOCKER_CONTROL=false`.
 - **Suas pastas são montadas somente leitura.** O painel só entrega arquivos que passam nas regras que você definiu. Caminhos fora das pastas permitidas são recusados, e arquivos ocultos nunca aparecem.
@@ -436,7 +497,7 @@ Encontrou um problema de segurança? Abra uma issue no GitHub, sem incluir segre
 
 ---
 
-## 11. Problemas comuns
+## 12. Problemas comuns
 
 **A página não abre.**
 - Rode `docker compose ps`. A linha deve mostrar `Up`. Se não mostrar, rode `docker compose logs` e veja as últimas linhas.
@@ -466,7 +527,7 @@ Encontrou um problema de segurança? Abra uma issue no GitHub, sem incluir segre
 
 ---
 
-## 12. Como é feito
+## 13. Como é feito
 
 Sem frameworks e sem pacotes npm: **HTML, CSS e JavaScript puros**.
 
@@ -483,19 +544,22 @@ public/
   markdown.js          renderizador de Markdown pequeno e seguro
   wiki-plugin.js       plugin do Docsify: árvore, ícones por formato, botão copiar, índice
   wiki-theme.css       tema do Docsify
+  plugin-sdk.js/.css   SDK das páginas de plugin (ponte com o Vinco e visual)
+  plugins/             plugins que vêm com o Vinco + vinco-demo.zip (exemplo)
 gnome-extension/       extensão opcional do GNOME Shell (ícone ao lado do relógio)
 desktop-app/           app opcional em GTK 4 + WebKitGTK (janela própria)
 data/vinco.db         seus dados (criado na primeira execução, fora do Git)
+data/plugins/          plugins instalados por .zip
 design.md              diretrizes visuais
 ```
 
-- **Dados**: um único arquivo SQLite (`data/vinco.db`) guarda categorias, links, projetos, nomes amigáveis e regras da documentação.
+- **Dados**: um único arquivo SQLite (`data/vinco.db`) guarda categorias, links, projetos, nomes amigáveis, regras da documentação, a configuração dos plugins e os dados deles (notas, tarefas…).
 - **Docker**: o painel conversa com a API do Docker pelo socket montado, e roda `docker compose` nas ações de projeto.
 - **Wiki**: cada pasta de documentação é servida em `/wiki/<id>/`. O painel gera a árvore do Docsify a partir das suas regras, converte a sintaxe do Obsidian e cria páginas de visualização para os arquivos que não são Markdown.
 
 ---
 
-## 13. Contribuindo e licença
+## 14. Contribuindo e licença
 
 Issues e pull requests são bem-vindos. Mantenha o espírito do projeto:
 

@@ -12,6 +12,7 @@ Vinco is a small web app you run on your own computer with Docker. It gives you 
 - **See your Docker containers automatically**, grouped by project, with their status and clickable ports. You can also start, stop and restart them, and run `docker compose` commands on your projects with the output shown live.
 - **Read your Markdown documentation as a wiki.** Point it at a folder full of `.md` files and it opens beside the menu, with a folder tree, search and a table of contents. Videos, PDFs, JSON and images open in the same place.
 - **Find anything with `Ctrl + K`.**
+- **Add plugins** you switch on and off: notes (Post-it), a task list, one-click updates and more. You can install plugins made by other people from a `.zip` (they run isolated) and build your own.
 
 It works on a phone too. And on Linux with GNOME there is an optional icon next to the clock and a desktop app with its own window.
 
@@ -26,14 +27,15 @@ It works on a phone too. And on Linux with GNOME there is an optional icon next 
 3. [Using the panel](#3-using-the-panel)
 4. [Docker projects](#4-docker-projects)
 5. [Documentation as a wiki](#5-documentation-as-a-wiki)
-6. [Open it on your phone](#6-open-it-on-your-phone)
-7. [Linux/GNOME extras: icon next to the clock and desktop app](#7-linuxgnome-extras)
-8. [All settings](#8-all-settings)
-9. [Update, stop, back up and uninstall](#9-update-stop-back-up-and-uninstall)
-10. [Security, please read](#10-security-please-read)
-11. [Troubleshooting](#11-troubleshooting)
-12. [How it is built](#12-how-it-is-built)
-13. [Contributing and license](#13-contributing-and-license)
+6. [Plugins](#6-plugins)
+7. [Open it on your phone](#7-open-it-on-your-phone)
+8. [Linux/GNOME extras: icon next to the clock and desktop app](#8-linuxgnome-extras)
+9. [All settings](#9-all-settings)
+10. [Update, stop, back up and uninstall](#10-update-stop-back-up-and-uninstall)
+11. [Security, please read](#11-security-please-read)
+12. [Troubleshooting](#12-troubleshooting)
+13. [How it is built](#13-how-it-is-built)
+14. [Contributing and license](#14-contributing-and-license)
 
 ---
 
@@ -201,7 +203,7 @@ Click **Configurações** at the bottom of the left menu (on a phone, the gear a
 - **Salvar e restaurar** (save and restore): **Baixar cópia** downloads a `.vinco` file (YAML text) with everything: categories, links (with groups and favorites), Docker projects, friendly names, documentation folders, plus the theme and screen open on this device. To restore, pick the file: Vinco shows what is in it and asks whether to **Substituir tudo** (replace everything) or **Mesclar** (merge: only add what is missing). Projects and documentation folders keep their full path; on another machine they are imported but only work if that path exists there. Folders outside that machine's documentation root (`DOCS_ROOT`) are not imported. In the desktop app the file goes to your **Downloads** folder.
 - **Categorias**: create (name, icon and color), edit, delete (also deletes its links) and drag to reorder.
 - **Organizador** (organizer): every link in a tree, like a browser's bookmark manager. Categories are folders and groups are subfolders. Drag links and groups between categories, drop a link on a group to join it, drag it out to leave, and drag folders to reorder categories.
-- **Plugins**: coming soon.
+- **Plugins**: switch the extra tools on and off and install plugins from a `.zip`. See [6. Plugins](#6-plugins).
 
 Clicking a category in the left menu shows only its links, as large tiles.
 
@@ -339,9 +341,66 @@ The **Documentação** screen works like an email client:
 
 ---
 
-## 6. Open it on your phone
+## 6. Plugins
 
-By default only the computer running the panel can open it. This is the safest setting, because the panel has no login (see [Security](#10-security-please-read)).
+Plugins add tools to Vinco, like browser extensions.
+
+- Switch each one on and off in **Configurações → Plugins** (Settings → Plugins). Click a plugin's name to configure it.
+- **When off, a plugin changes nothing in the panel.** Switching it off doesn't delete anything either: switch it back on and everything is as it was.
+- The plugins shipped with Vinco **update together with it**.
+- Plugins made by other people are installed from a `.zip` file and **run isolated**.
+
+### Plugins shipped with Vinco
+
+| Plugin | What it does | Where it shows up |
+|---|---|---|
+| [Vinco Post-it](public/plugins/vinco-post-it/README.md) | Quick, colored notes. They save by themselves, with search, five colors and drag-to-reorder. | **Post-it** menu item under Favorites, with the number of notes |
+| [Vinco Tarefas](public/plugins/vinco-tarefas/README.md) | A simple task list: complete, reopen, edit by clicking the text, drag to reorder, clear completed ones. | **Tarefas** (tasks) menu item under Favorites, with the number of open tasks |
+| [Vinco Atualização](public/plugins/vinco-update/README.md) | Shows the installed version, looks for a new one on GitHub and updates with one click. The panel goes down for a few seconds and comes back by itself. | In the plugin's dialog |
+| [Vinco Docker](public/plugins/vinco-docker/README.md) | Shows Vinco's own project in the Docker list (hidden by default), in **Simplificado** mode (view logs and rename) or **Completo** mode (every action). | In the Docker list |
+
+Notes and tasks are stored in Vinco and included in the `.vinco` backup (Configurações → Salvar e restaurar).
+
+**Vinco Atualização** needs Vinco installed with git and a public GitHub repository, and won't update if Vinco's files have local changes. When the new version changes the icon next to the clock or the desktop app, it tells you to run `./install.sh`.
+
+**Vinco Docker** in full mode: restart and rebuild run in a helper container and the page comes back by itself. Stop or down turns the panel off; bring it back with `docker compose up -d` in Vinco's folder.
+
+### Install a plugin made by someone else
+
+1. **Configurações → Plugins → Instalar plugin (.zip)…** (install plugin) and pick the file.
+2. Vinco checks the contents. If something breaks the rules, it refuses and tells you why.
+3. Switch the plugin on. Its item shows up in the menu, under Favorites.
+
+- **Update** an installed plugin: install the new version's `.zip`. It replaces the old one and keeps the data.
+- **Remove**: open the plugin and click **Remover plugin**. Its files and data are deleted. Plugins shipped with Vinco can't be removed, only switched off.
+- Installed plugins live in `data/plugins/`, so they survive Vinco updates. Their code is not part of the `.vinco` backup: keep the `.zip`.
+
+### Try it: the Demo plugin
+
+[public/plugins/vinco-demo.zip](public/plugins/vinco-demo.zip) is a small, commented example plugin: a list of messages stored in Vinco. Install it to see it working, or unzip it to use as a template. With Vinco running, you can also download it from `http://localhost:9081/plugins/vinco-demo.zip`.
+
+### Build your own plugin
+
+A plugin is a folder with a `plugin.json` (name, version, icon and page) and an `index.html` page that loads Vinco's SDK (`/plugin-sdk.js` and `/plugin-sdk.css`). Through the SDK, the page stores and reads its own data, shows notices, asks for confirmation and follows the light or dark theme. Then zip the folder.
+
+The full guide (format, SDK, ready-made styles, limits and packaging) is in **[public/plugins/README.md](public/plugins/README.md)** (in Portuguese). A plugin `id` can't start with `vinco-`: that prefix is reserved for the plugins shipped with Vinco.
+
+### Plugin security
+
+An installed plugin's page runs **isolated** (in a sandboxed `iframe`). It **cannot**:
+
+- read or change Vinco's screen;
+- talk to Vinco's server directly;
+- read Vinco's cookies or browser storage;
+- read or change another plugin's data.
+
+It only stores and reads its own data, by asking Vinco. Plugins that touch the system (such as Vinco Docker and Vinco Atualização) use permissions that only the plugins shipped with Vinco get.
+
+---
+
+## 7. Open it on your phone
+
+By default only the computer running the panel can open it. This is the safest setting, because the panel has no login (see [Security](#11-security-please-read)).
 
 To use it from your phone on the same Wi-Fi:
 
@@ -361,7 +420,7 @@ To use it from your phone on the same Wi-Fi:
 
 ---
 
-## 7. Linux/GNOME extras
+## 8. Linux/GNOME extras
 
 Two optional add-ons for the **GNOME** desktop (Ubuntu, Fedora…). They only talk to the panel at `http://localhost:9081`.
 
@@ -405,7 +464,7 @@ Then search for **Vinco** in your applications. You can pin it to the dock.
 
 ---
 
-## 8. All settings
+## 9. All settings
 
 Everything lives in the `.env` file. After changing it, run `docker compose up -d`.
 
@@ -421,7 +480,7 @@ Changed `VINCO_PORT`? Also change `BASE` at the top of `gnome-extension/vinco@vi
 
 ---
 
-## 9. Update, stop, back up and uninstall
+## 10. Update, stop, back up and uninstall
 
 | I want to… | Run this inside the project folder |
 |---|---|
@@ -444,10 +503,11 @@ rm -rf ~/.local/share/vinco ~/.config/vinco ~/.cache/vinco
 
 ---
 
-## 10. Security, please read
+## 11. Security, please read
 
 The panel is meant for **one person on their own computer**. Keep these points in mind:
 
+- **Requests from other sites are blocked.** A page open in your browser can't send "hidden" changes to Vinco (deleting links, restoring a backup…): the server only accepts changes coming from the panel itself.
 - **There is no login.** Anyone who can reach the port can use it. That's why `VINCO_BIND=127.0.0.1` is the default. Only open it to your network (`0.0.0.0`) on a network you trust, such as your home Wi-Fi. **Never expose it to the internet.**
 - **Access to the Docker socket is powerful.** The panel mounts `/var/run/docker.sock` to read and control containers. Whoever controls Docker can control the computer. To only view containers, set `DOCKER_CONTROL=false`.
 - **Your folders are mounted read-only.** The panel only serves files that pass the rules you configured. It refuses paths outside the allowed folders, and it never shows hidden files.
@@ -458,7 +518,7 @@ Found a security problem? Please open an issue on GitHub. Don't include secrets 
 
 ---
 
-## 11. Troubleshooting
+## 12. Troubleshooting
 
 **The page doesn't open.**
 - Run `docker compose ps`. The line should say `Up`. If it doesn't, run `docker compose logs` and look at the last lines.
@@ -488,7 +548,7 @@ Found a security problem? Please open an issue on GitHub. Don't include secrets 
 
 ---
 
-## 12. How it is built
+## 13. How it is built
 
 No frameworks and no npm packages: plain **HTML, CSS and JavaScript**.
 
@@ -517,7 +577,7 @@ design.md              visual design guidelines
 
 ---
 
-## 13. Contributing and license
+## 14. Contributing and license
 
 Issues and pull requests are welcome. Please keep the spirit of the project:
 

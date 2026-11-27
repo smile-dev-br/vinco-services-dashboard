@@ -1,0 +1,9 @@
+{
+  "id": "vinco-post-it",
+  "name": "Vinco Post-it",
+  "version": "1.0.0",
+  "description": "Notas rápidas, coloridas, num item do menu logo abaixo de Favoritos. Salvas no Vinco.",
+  "author": "Vinco",
+  "icon": "note",
+  "page": { "file": "index.html", "title": "Post-it", "icon": "note", "badge": "notas" }
+}

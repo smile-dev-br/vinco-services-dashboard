@@ -1,0 +1,11 @@
+{
+  "id": "vinco-update",
+  "name": "Vinco Atualização",
+  "version": "1.0.0",
+  "description": "Procura uma versão nova do Vinco no GitHub e atualiza com um clique, sem abrir o terminal.",
+  "author": "Vinco",
+  "icon": "download",
+  "main": "plugin.js",
+  "permissions": ["self-update"],
+  "defaults": { "branch": "main" }
+}

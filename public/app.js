@@ -91,6 +91,13 @@ function tileStyle(color) {
 
 // Nome legível a partir de nomes técnicos: "minha-loja-api" -> "Minha Loja Api"
 const prettify = (v) => String(v || '').replace(/[-_.]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/(^|\s)(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
+// Nome de um projeto compose: o que o usuário deu, o do próprio Vinco ou o da pasta
+function projectTitle(project, dir) {
+  const reg = dir ? state.projects.find((p) => p.path === dir) : null;
+  if (reg?.name) return reg.name;
+  const label = state.docker?.containers.find((c) => (project ? c.project === project : c.workdir === dir) && c.projectLabel)?.projectLabel;
+  return label || prettify(project || (dir || '').split('/').pop());
+}
 const containerLabel = (c) => c.alias || (c.project && c.service ? prettify(c.service) : c.name);
 const catOf = (id) => state.categories.find((c) => c.id === id);
 const isExternal = (href) => /^https?:\/\//i.test(href);
@@ -219,10 +226,18 @@ function render(animate = true) {
   renderChips();
   const isDocs = state.filter === 'docs';
   const isSettings = state.filter === 'settings';
+  const pagePlugin = state.filter.startsWith('plugin:') ? state.plugins.find((x) => x.id === state.filter.slice(7) && x.enabled && x.page) : null;
+  if (state.filter.startsWith('plugin:') && !pagePlugin && state.plugins.length) { state.filter = 'all'; return render(animate); }
   $('#wiki').hidden = !isDocs;
   $('#settings').hidden = !isSettings;
-  $('#board').hidden = isDocs || isSettings;
-  $('#favorites').hidden = isDocs || isSettings;
+  $('#pluginPage').hidden = !pagePlugin;
+  $('#board').hidden = isDocs || isSettings || !!pagePlugin;
+  $('#favorites').hidden = isDocs || isSettings || !!pagePlugin;
+  if (pagePlugin) {
+    showPluginPage(pagePlugin);
+    lastSignature = '';
+    return;
+  }
   if (isSettings) {
     renderSettings();
     lastSignature = '';
@@ -268,6 +283,7 @@ function renderNav() {
   $('#sideNav').innerHTML = [
     item('all', icon('grid'), 'Painel'),
     item('fav', icon('star'), 'Favoritos', `<span class="count">${favItems().length}</span>`),
+    ...state.plugins.filter((x) => x.enabled && x.page).map((x) => item(`plugin:${x.id}`, icon(x.page.icon), x.page.title, x.page.badge ? `<span class="count">${x.badge}</span>` : '')),
     '<div class="side-label">Categorias</div>',
     ...state.categories.map((c) => item(`cat:${c.id}`, `<span class="swatch" style="background:${COLORS[c.color] || COLORS.coral}"></span>`, c.name, `<span class="count">${count(c.id)}</span>`)),
     '<div class="side-label">Sistema</div>',
@@ -281,9 +297,10 @@ function renderNav() {
 function renderChips() {
   const f = state.filter;
   const chip = (filter, label) => `<button type="button" class="chip${f === filter ? ' active' : ''}" data-filter="${filter}" role="tab" aria-selected="${f === filter}">${esc(label)}</button>`;
-  $('#chips').innerHTML = [chip('all', 'Tudo'), chip('fav', 'Favoritos'), ...state.categories.map((c) => chip(`cat:${c.id}`, c.name)), chip('docker', 'Docker'), chip('docs', 'Docs')].join('');
+  $('#chips').innerHTML = [chip('all', 'Tudo'), chip('fav', 'Favoritos'), ...state.plugins.filter((x) => x.enabled && x.page).map((x) => chip(`plugin:${x.id}`, x.page.title)), ...state.categories.map((c) => chip(`cat:${c.id}`, c.name)), chip('docker', 'Docker'), chip('docs', 'Docs')].join('');
   const titles = { all: 'Serviços', fav: 'Favoritos', docker: 'Docker', docs: 'Documentação', settings: 'Configurações' };
-  $('#pageTitle').textContent = titles[f] || catOf(Number(f.slice(4)))?.name || 'Serviços';
+  const plug = f.startsWith('plugin:') ? state.plugins.find((x) => x.id === f.slice(7)) : null;
+  $('#pageTitle').textContent = titles[f] || plug?.page?.title || catOf(Number(f.slice(4)))?.name || 'Serviços';
 }
 
 function renderStats() {
@@ -526,7 +543,7 @@ const runningJobs = new Map(); // dir -> job id
 function composeTools(dir, project, running, compact = false) {
   const d = state.docker;
   if (!d?.compose || !underRoot(dir)) return '';
-  if (dir === d.selfWorkdir) {
+  if (dir === d.selfWorkdir && d.selfMode !== 'full') {
     return `<div class="card-tools"><button type="button" class="icon-btn" data-menu="compose" data-id="${esc(dir)}" aria-label="Ações do painel">${icon('more')}</button></div>`;
   }
   const busy = runningJobs.has(dir);
@@ -567,7 +584,7 @@ function dockerGroups() {
       return {
         key, g, list, running, bad,
         stopped: list.length - running,
-        title: key ? (g.registered?.name || prettify(g.name)) : 'Containers avulsos',
+        title: key ? (g.registered?.name || projectTitle(g.name, g.dir)) : 'Containers avulsos',
         dot: bad ? 'err' : !list.length || !running ? 'idle' : running < list.length ? 'warn' : 'ok',
       };
     });
@@ -780,7 +797,7 @@ function containerMenu(anchor, id) {
       description: c.image,
     }) });
   }
-  if (state.docker.control && !c.self) {
+  if (state.docker.control && (!c.self || state.docker.selfMode === 'full')) {
     if (items.length) items.push('-');
     if (c.state === 'running') {
       items.push({ icon: 'restart', label: 'Reiniciar', run: () => dockerAction(c, 'restart') });
@@ -795,7 +812,7 @@ function containerMenu(anchor, id) {
 }
 
 function projectMenu(anchor, project) {
-  const list = state.docker?.containers.filter((c) => c.project === project && !c.self) || [];
+  const list = state.docker?.containers.filter((c) => c.project === project && (!c.self || state.docker.selfMode === 'full')) || [];
   const running = list.filter((c) => c.state === 'running');
   const stopped = list.filter((c) => c.state !== 'running');
   const items = [];
@@ -806,7 +823,7 @@ function projectMenu(anchor, project) {
     if (items.length) items.push('-');
   }
   items.push({ icon: 'edit', label: 'Renomear…', run: () => openNamesModal({ project }) });
-  openMenu(anchor, prettify(project), items);
+  openMenu(anchor, projectTitle(project), items);
 }
 
 function docMenu(anchor, abs) {
@@ -906,6 +923,16 @@ async function deleteLink(l) {
 
 async function dockerAction(c, action) {
   const verbs = { restart: 'Reiniciando', stop: 'Parando', start: 'Iniciando' };
+  if (c.self) {
+    if (!(await askConfirm({
+      title: action === 'stop' ? 'Parar o próprio Vinco?' : 'Reiniciar o próprio Vinco?',
+      text: action === 'stop' ? 'O painel vai sair do ar. Para voltar, rode "docker compose up -d" na pasta do Vinco.' : 'O painel sai do ar por alguns segundos e a tela volta sozinha.',
+      ok: action === 'stop' ? 'Parar' : 'Reiniciar', danger: action === 'stop',
+    }))) return;
+    api(`/api/docker/${c.id}/${action}`, { method: 'POST' }).catch(() => {});
+    return waitForVinco(action === 'stop' ? 'Desligando o Vinco…' : 'Reiniciando o Vinco…',
+      action === 'stop' ? 'Para religar, rode "docker compose up -d" na pasta do Vinco.' : 'A tela volta sozinha quando ele estiver no ar.');
+  }
   if (action === 'stop' && !(await askConfirm({ title: `Parar o container "${c.name}"?`, ok: 'Parar' }))) return;
   toast(`${verbs[action]} ${c.name}…`);
   try {
@@ -941,9 +968,9 @@ function composeMenu(anchor, dir) {
   const running = list.some((c) => c.state === 'running');
   const run = (action) => () => runCompose(dir, action);
   const items = [];
-  const title = reg?.name || prettify(list[0]?.project || dir.split('/').pop());
-  if (dir === state.docker?.selfWorkdir) {
-    // O painel não se desliga por ele mesmo: só leitura e nomes
+  const title = reg?.name || projectTitle(list[0]?.project, dir);
+  if (dir === state.docker?.selfWorkdir && state.docker.selfMode !== 'full') {
+    // O painel não se desliga por ele mesmo: só leitura e nomes (modo completo: plugin Vinco Docker)
     items.push({ icon: 'terminal', label: COMPOSE_LABELS.logs, run: run('logs') });
     items.push({ icon: 'edit', label: 'Renomear…', run: () => openNamesModal({ dir }) });
     items.push({ icon: 'copy', label: 'Copiar caminho', run: () => copy(dir) });
@@ -968,14 +995,29 @@ function composeMenu(anchor, dir) {
 
 async function runCompose(dir, action) {
   const name = state.projects.find((p) => p.path === dir)?.name
-    || prettify(state.docker?.containers.find((c) => c.workdir === dir)?.project || dir.split('/').pop());
+    || projectTitle(state.docker?.containers.find((c) => c.workdir === dir)?.project, dir);
   const ask = {
     stop: { title: `Parar "${name}"?`, text: 'Os containers do projeto param, mas continuam existindo.', ok: 'Parar' },
     down: { title: `Derrubar "${name}"?`, text: 'Os containers e as redes do projeto serão removidos. Os volumes nomeados são mantidos.', ok: 'Derrubar' },
   }[action];
-  if (ask && !(await askConfirm(ask))) return;
+  const isSelf = dir === state.docker?.selfWorkdir && action !== 'logs';
+  if (isSelf) {
+    const off = action === 'stop' || action === 'down';
+    if (!(await askConfirm({
+      title: { up: 'Subir o próprio Vinco?', build: 'Subir o próprio Vinco com build?', restart: 'Reiniciar o próprio Vinco?', stop: 'Parar o próprio Vinco?', down: 'Derrubar o próprio Vinco?', pull: 'Atualizar as imagens do próprio Vinco?' }[action],
+      text: off ? 'O painel vai sair do ar e não consegue se religar sozinho. Para voltar, rode "docker compose up -d" na pasta do Vinco.'
+        : 'O painel sai do ar por alguns segundos e a tela volta sozinha.',
+      ok: COMPOSE_LABELS[action], danger: off,
+    }))) return;
+  } else if (ask && !(await askConfirm(ask))) return;
   try {
-    const { job } = await api('/api/compose/run', { method: 'POST', body: { path: dir, action } });
+    const r = await api('/api/compose/run', { method: 'POST', body: { path: dir, action } });
+    if (r.detached) {
+      const off = action === 'stop' || action === 'down';
+      return waitForVinco(off ? 'Desligando o Vinco…' : `${COMPOSE_LABELS[action]}: Vinco…`,
+        off ? 'Para religar, rode "docker compose up -d" na pasta do Vinco.' : 'A tela volta sozinha quando ele estiver no ar.');
+    }
+    const { job } = r;
     if (action !== 'logs') runningJobs.set(dir, job);
     render(false);
     showJob(job, `${name} · ${COMPOSE_LABELS[action]}`, dir);
@@ -1126,7 +1168,7 @@ function openNamesModal({ dir, project, container } = {}) {
   $('#namesProject').hidden = !canProject;
   $('#nmTech').textContent = project ? `compose: ${project}${dir ? ` · ${dir}` : ''}` : (container ? `container: ${container.name}` : '');
   form.pname.value = reg?.name || '';
-  form.pname.placeholder = prettify(project || dir.split('/').pop());
+  form.pname.placeholder = projectTitle(project, dir);
   form.pdesc.value = reg?.description || '';
   $('#namesList').innerHTML = list.length ? list.map((c, i) => {
     const tech = c.project && c.service ? c.service : c.name;
@@ -1493,7 +1535,7 @@ const SETTINGS = [
   { id: 'backup', icon: 'download', name: 'Salvar e restaurar', sub: () => 'Arquivo .vinco', color: 'sky' },
   { id: 'cats', icon: 'folder', name: 'Categorias', sub: () => `${state.categories.length} ${state.categories.length === 1 ? 'categoria' : 'categorias'}`, color: 'crease' },
   { id: 'tree', icon: 'tree', name: 'Organizador', sub: () => `${state.links.length} links em árvore`, color: 'sage' },
-  { id: 'plugins', icon: 'plug', name: 'Plugins', sub: () => 'Em breve', color: 'fold' },
+  { id: 'plugins', icon: 'plug', name: 'Plugins', sub: () => { const n = state.plugins.filter((x) => x.enabled).length; return `${state.plugins.length} ${state.plugins.length === 1 ? 'plugin' : 'plugins'}${n ? ` · ${n} ${n === 1 ? 'ligado' : 'ligados'}` : ''}`; }, color: 'fold' },
 ];
 const settings = { section: 'backup', reading: false, sig: '', treeClosed: new Set() };
 try { settings.section = localStorage.getItem('painel.settings') || 'backup'; } catch { /* sem storage */ }
@@ -1521,7 +1563,7 @@ function renderSettings() {
       </button>
     </li>`).join('');
   $('#settings').classList.toggle('reading', settings.reading);
-  const sig = JSON.stringify([sec.id, state.categories, state.links, [...settings.treeClosed], restoreSummary]);
+  const sig = JSON.stringify([sec.id, state.categories, state.links, [...settings.treeClosed], restoreSummary, state.plugins]);
   if (sig === settings.sig) return;
   settings.sig = sig;
   $('#setTile').style.cssText = tileStyle(sec.color);
@@ -1531,7 +1573,7 @@ function renderSettings() {
   if (sec.id === 'backup') body.innerHTML = backupPanel();
   else if (sec.id === 'cats') { body.innerHTML = catsPanel(); renderCatList(); resetCatForm(catDraft.id ? catOf(catDraft.id) : null, false); }
   else if (sec.id === 'tree') body.innerHTML = treePanel();
-  else body.innerHTML = `<div class="set-panel"><div class="set-soon">${icon('plug')}<strong>Plugins</strong><p>Ferramentas extras para o Vinco vão aparecer aqui.</p></div></div>`;
+  else body.innerHTML = pluginsPanel();
 }
 
 $('#setBack').addEventListener('click', () => { settings.reading = false; renderSettings(); });
@@ -1544,7 +1586,7 @@ function backupPanel() {
   return `<div class="set-panel">
     <section class="set-card">
       <h3>${icon('download')}Salvar</h3>
-      <p>Baixa um arquivo <code>.vinco</code> com tudo do painel: categorias, links (com grupos e favoritos), projetos Docker, nomes amigáveis, pastas de documentação e as preferências deste aparelho (tema e tela aberta).</p>
+      <p>Baixa um arquivo <code>.vinco</code> com tudo do painel: categorias, links (com grupos e favoritos), projetos Docker, nomes amigáveis, pastas de documentação, plugins ligados e as preferências deste aparelho (tema e tela aberta).</p>
       <a class="btn btn-primary" href="${esc(href)}" download data-backup-download>${icon('download')}Baixar cópia</a>
     </section>
     <section class="set-card">
@@ -1568,6 +1610,7 @@ function restorePreview(r) {
       <li>${n(r.projects, 'projeto Docker', 'projetos Docker')}</li>
       <li>${n(r.service_names, 'nome amigável', 'nomes amigáveis')}</li>
       <li>${n(r.doc_sources, 'pasta de documentação', 'pastas de documentação')}</li>
+      ${r.plugins?.length ? `<li>${n(r.plugins.length, 'plugin ligado', 'plugins ligados')}</li>` : ''}
       ${r.prefs?.theme ? `<li>tema <b>${r.prefs.theme === 'dark' ? 'escuro' : 'claro'}</b></li>` : ''}
     </ul>
     ${list('Caminhos que não existem nesta máquina: entram no painel, mas só funcionam onde o caminho existir.', r.missing, 'warn')}
@@ -1612,7 +1655,7 @@ async function runRestore(mode) {
     if (r.prefs?.filter && r.prefs.filter !== 'settings') state.homeFilter = r.prefs.filter;
     restoreText = '';
     restoreSummary = null;
-    await Promise.all([loadState(), loadDocs(true), loadProjects(), loadDocker()]);
+    await Promise.all([loadState(), loadDocs(true), loadProjects(), loadDocker(), loadPlugins()]);
     wikiForceReload();
     render(false);
     const a = r.added;
@@ -1695,6 +1738,8 @@ $('#settings').addEventListener('click', async (e) => {
   }
   const te = e.target.closest('[data-tree-edit]');
   if (te) { const l = state.links.find((x) => x.id === Number(te.dataset.treeEdit)); return l && openLinkModal(l); }
+  const po = e.target.closest('[data-plugin-open]');
+  if (po) return openPluginModal(po.dataset.pluginOpen);
   const pi = e.target.closest('[data-pick-icon]');
   if (pi) {
     catDraft.icon = pi.dataset.pickIcon;
@@ -1808,6 +1853,255 @@ async function saveCatOrder(list) {
   } catch (e) { toast(e.message, 'err'); }
   settings.sig = '';
   render(false);
+}
+
+/* ------------------------------------------------------------------ */
+/* Plugins                                                             */
+/* ------------------------------------------------------------------ */
+// O que o Vinco oferece aos plugins (window.Vinco). Um plugin chama Vinco.define(id, { render, bind, changed })
+// no plugin.js dele. Com todos os plugins desligados, o painel funciona exatamente como sem eles.
+state.plugins = [];
+const pluginDefs = new Map();
+const pluginScripts = new Map(); // id -> Promise do <script> carregado
+
+window.Vinco = Object.freeze({
+  version: 1,
+  define(id, def) { pluginDefs.set(id, def || {}); },
+  icon: (name, cls) => icon(name, cls),
+  esc: (v) => esc(v),
+});
+
+async function loadPlugins() {
+  try { state.plugins = (await api('/api/plugins')).plugins; } catch { state.plugins = []; }
+}
+
+function loadPluginScript(p) {
+  if (!p.main) return Promise.resolve();
+  if (!pluginScripts.has(p.id)) {
+    pluginScripts.set(p.id, new Promise((resolve) => {
+      const el = document.createElement('script');
+      el.src = `/plugins/${encodeURIComponent(p.id)}/${encodeURIComponent(p.main)}?v=${encodeURIComponent(p.version)}`;
+      el.onload = resolve;
+      el.onerror = () => { toast(`Plugin "${p.name}": não consegui carregar`, 'err'); resolve(); };
+      document.head.appendChild(el);
+    }));
+  }
+  return pluginScripts.get(p.id);
+}
+
+// Contexto que o plugin recebe: salvar a própria configuração e pedir para o painel se atualizar
+function pluginCtx(p) {
+  return {
+    toast: (msg, kind) => toast(msg, kind),
+    save: async (settings) => {
+      const r = await api(`/api/plugins/${p.id}`, { method: 'PUT', body: { settings } });
+      Object.assign(p, r);
+      state.plugins = state.plugins.map((x) => (x.id === p.id ? r : x));
+      await pluginDefs.get(p.id)?.changed?.(r, pluginCtx(r));
+      return r;
+    },
+    refreshDocker: async () => { await loadDocker(); render(false); },
+    confirm: (opts) => askConfirm(opts),
+    // Só para os plugins que vêm com o Vinco: os de outras pessoas não falam direto com o servidor
+    ...(p.builtin ? {
+      api: (path, opts) => api(path, opts),
+      waitForVinco: (title, text) => waitForVinco(title, text),
+      closeModal: () => $('#pluginModal').close(),
+    } : {}),
+  };
+}
+
+// Um erro dentro de um plugin não pode derrubar o painel
+async function pluginCall(p, fn, ...args) {
+  try { return await fn(...args); } catch (e) {
+    console.error(`[plugin ${p.id}]`, e);
+    toast(`Plugin "${p.name}" falhou: ${e.message}`, 'err');
+    return undefined;
+  }
+}
+
+function pluginsPanel() {
+
+  return `<div class="set-panel">
+    <p class="set-intro">Plugins acrescentam ferramentas ao Vinco. Desligados, não mudam nada no painel. Clique num plugin para configurar.</p>
+    <div class="plug-install">
+      <label class="btn btn-ghost file-btn">${icon('upload')}Instalar plugin (.zip)…<input type="file" id="pluginZip" accept=".zip,application/zip" hidden></label>
+      <span class="v-hint">Plugins de outras pessoas rodam isolados: não enxergam o painel nem o seu computador.</span>
+    </div>
+    <ul class="plug-list">${state.plugins.map((p) => `<li class="plug-item${p.enabled ? ' on' : ''}">
+      <button type="button" class="plug-main" data-plugin-open="${esc(p.id)}">
+        <span class="mono-tile" style="${tileStyle(p.enabled ? 'sage' : 'fold')}">${icon(p.icon)}</span>
+        <span class="row-text">
+          <span class="row-name"><span>${esc(p.name)}</span><span class="tag">${p.builtin ? 'vem com o Vinco' : 'instalado'}</span></span>
+          <span class="plug-desc">${esc(p.description)}</span>
+        </span>
+      </button>
+      <label class="switch" title="${p.enabled ? 'Desligar' : 'Ligar'}"><input type="checkbox" data-plugin-toggle="${esc(p.id)}"${p.enabled ? ' checked' : ''}><span class="track"></span></label>
+    </li>`).join('')}</ul>
+  </div>`;
+}
+
+async function setPluginEnabled(id, enabled) {
+  const p = state.plugins.find((x) => x.id === id);
+  if (!p) return;
+  try {
+    const r = await api(`/api/plugins/${id}`, { method: 'PUT', body: { enabled } });
+    state.plugins = state.plugins.map((x) => (x.id === id ? r : x));
+    await loadPluginScript(r);
+    const def = pluginDefs.get(id);
+    if (def?.changed) await pluginCall(r, () => def.changed(r, pluginCtx(r)));
+    if (!enabled && state.filter === `plugin:${id}`) setFilter('all');
+    toast(`${r.name}: ${enabled ? 'ligado' : 'desligado'}${enabled && r.page ? ` · "${r.page.title}" está no menu, abaixo de Favoritos` : ''}`);
+    if ($('#pluginModal').open && $('#pluginModal').dataset.id === id) openPluginModal(id);
+    render(false);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function openPluginModal(id) {
+  const p = state.plugins.find((x) => x.id === id);
+  if (!p) return;
+  await loadPluginScript(p);
+  const def = pluginDefs.get(id);
+  const dlg = $('#pluginModal');
+  dlg.dataset.id = id;
+  $('#pluginTile').style.cssText = tileStyle(p.enabled ? 'sage' : 'fold');
+  $('#pluginTile').innerHTML = icon(p.icon);
+  $('#pluginTitle').textContent = p.name;
+  $('#pluginEnabled').checked = p.enabled;
+  $('#pluginEnabledLabel').textContent = p.enabled ? 'Ligado' : 'Desligado';
+  // O corpo é trocado a cada abertura: os eventos antigos vão embora junto
+  const old = $('#pluginBody');
+  const bodyEl = old.cloneNode(false);
+  old.replaceWith(bodyEl);
+  let html = def?.render ? await pluginCall(p, () => def.render(p)) : '';
+  // Plugins com página (e todos os instalados por .zip): descrição, abrir e remover
+  if (!def?.render) {
+    html = `<p class="plug-text">${esc(p.description || 'Sem descrição.')}</p>
+      ${p.page ? (p.enabled
+        ? `<button type="button" class="btn btn-primary" data-plugin-go="${esc(p.id)}">${icon(p.page.icon)}Abrir ${esc(p.page.title)}</button>`
+        : `<p class="plug-text">Ligue o plugin (botão no rodapé) para ver <strong>${esc(p.page.title)}</strong> no menu, logo abaixo de Favoritos.</p>`) : ''}
+      ${p.builtin ? '' : `<div class="plug-warn">${icon('shield')}<div>Plugin instalado por arquivo .zip. Ele roda isolado: só guarda os próprios dados no Vinco.</div></div>
+        <button type="button" class="btn btn-danger-ghost plug-remove" data-plugin-remove="${esc(p.id)}">${icon('trash')}Remover plugin</button>`}`;
+  }
+  bodyEl.innerHTML = `${html ?? ''}<p class="plug-meta">Versão ${esc(p.version)}${p.author ? ` · ${esc(p.author)}` : ''}${p.builtin ? ' · vem com o Vinco' : ''}</p>`;
+  if (def?.bind) await pluginCall(p, () => def.bind(bodyEl, p, pluginCtx(p)));
+  if (!dlg.open) dlg.showModal();
+}
+
+$('#pluginModal').addEventListener('click', (e) => {
+  const go = e.target.closest('[data-plugin-go]');
+  if (go) { $('#pluginModal').close(); return setFilter(`plugin:${go.dataset.pluginGo}`); }
+  const rm = e.target.closest('[data-plugin-remove]');
+  if (rm) return uninstallPlugin(rm.dataset.pluginRemove);
+});
+
+$('#pluginEnabled').addEventListener('change', (e) => setPluginEnabled($('#pluginModal').dataset.id, e.target.checked));
+
+document.addEventListener('change', (e) => {
+  const t = e.target.closest?.('[data-plugin-toggle]');
+  if (t) setPluginEnabled(t.dataset.pluginToggle, t.checked);
+});
+
+/* ---------- Páginas de plugin (isoladas) e a ponte de mensagens ---------- */
+// A página do plugin roda num iframe com sandbox: origem própria, sem acesso ao painel, aos cookies ou à API.
+// Ela pede as coisas por mensagem (plugin-sdk.js) e o painel decide: cada plugin só mexe nos próprios dados.
+function showPluginPage(p) {
+  const frame = $('#pluginFrame');
+  const src = `/plugins/${encodeURIComponent(p.id)}/${encodeURIComponent(p.page.file)}?v=${encodeURIComponent(p.version)}`;
+  if (frame.dataset.plugin !== p.id) {
+    frame.dataset.plugin = p.id;
+    frame.title = p.page.title;
+    frame.src = src;
+  }
+}
+
+let badgeTimer = null;
+function refreshBadges() {
+  clearTimeout(badgeTimer);
+  badgeTimer = setTimeout(async () => { await loadPlugins(); renderNav(); }, 400);
+}
+
+window.addEventListener('message', async (e) => {
+  const frame = $('#pluginFrame');
+  if (!frame || e.source !== frame.contentWindow || e.data?.vinco !== 1) return;
+  // Quem fala é sempre o plugin que está carregado no iframe (nunca o que a mensagem diz)
+  const p = state.plugins.find((x) => x.id === frame.dataset.plugin && x.enabled && x.page);
+  if (!p) return;
+  const { id, type, payload = {} } = e.data;
+  const reply = (ok, result, error) => e.source.postMessage({ vinco: 1, re: id, ok, result, error }, '*');
+  if (type === 'hello') {
+    return e.source.postMessage({ vinco: 1, type: 'init', payload: { theme: isDark() ? 'dark' : 'light', plugin: { id: p.id, name: p.name, version: p.version, settings: p.settings } } }, '*');
+  }
+  const col = String(payload.collection || '');
+  const base = `/api/plugin-data/${encodeURIComponent(p.id)}/${encodeURIComponent(col)}`;
+  try {
+    if (type === 'list') return reply(true, (await api(base)).items);
+    if (type === 'put') { const r = await api(`${base}/${encodeURIComponent(String(payload.id))}`, { method: 'PUT', body: { data: payload.data } }); refreshBadges(); return reply(true, r); }
+    if (type === 'remove') { await api(`${base}/${encodeURIComponent(String(payload.id))}`, { method: 'DELETE' }); refreshBadges(); return reply(true, true); }
+    if (type === 'order') { await api(base, { method: 'PUT', body: { order: Array.isArray(payload.ids) ? payload.ids.map(String) : [] } }); return reply(true, true); }
+    if (type === 'toast') { toast(`${String(payload.msg || '').slice(0, 200)}`, payload.kind === 'err' ? 'err' : 'ok'); return reply(true, true); }
+    if (type === 'confirm') {
+      const ok = await askConfirm({ title: String(payload.title || 'Confirmar?').slice(0, 120), text: String(payload.text || '').slice(0, 400), ok: String(payload.ok || 'Confirmar').slice(0, 30), danger: payload.danger !== false });
+      return reply(true, ok);
+    }
+    return reply(false, null, `Pedido desconhecido: ${type}`);
+  } catch (err) { return reply(false, null, err.message); }
+});
+
+/* ---------- Instalar e remover plugins (.zip) ---------- */
+async function installPluginFile(file) {
+  if (!/\.zip$/i.test(file.name)) return toast('Escolha um arquivo .zip', 'err');
+  if (file.size > 6 * 1024 * 1024) return toast('O .zip passa de 6 MB', 'err');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  try {
+    const r = await api('/api/plugins/install', { method: 'POST', body: { zip: btoa(bin) } });
+    await loadPlugins();
+    settings.sig = '';
+    render(false);
+    toast(`Plugin "${r.name}" ${r.version ? `${r.version} ` : ''}instalado. Ligue-o para usar.`);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function uninstallPlugin(id) {
+  const p = state.plugins.find((x) => x.id === id);
+  if (!p || p.builtin) return;
+  if (!(await askConfirm({ title: `Remover o plugin "${p.name}"?`, text: 'Os arquivos do plugin e os dados que ele guardou no Vinco serão apagados.', ok: 'Remover' }))) return;
+  try {
+    await api(`/api/plugins/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    $('#pluginModal').close();
+    if (state.filter === `plugin:${id}`) setFilter('all');
+    await loadPlugins();
+    settings.sig = '';
+    render(false);
+    toast('Plugin removido');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+document.addEventListener('change', (e) => {
+  if (e.target.id !== 'pluginZip') return;
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (file) installPluginFile(file);
+});
+
+/* O Vinco reiniciando a si mesmo: espera ele voltar e recarrega a página */
+async function waitForVinco(title, text) {
+  $('#reconnectTitle').textContent = title;
+  $('#reconnectText').textContent = text;
+  $('#reconnect').hidden = false;
+  await new Promise((r) => setTimeout(r, 4000)); // dá tempo de o container antigo sair
+  const t0 = Date.now();
+  while (Date.now() - t0 < 5 * 60_000) {
+    try {
+      const r = await fetch('/api/state', { cache: 'no-store' });
+      if (r.ok) { location.reload(); return; }
+    } catch { /* ainda fora do ar */ }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  $('#reconnectTitle').textContent = 'O Vinco não voltou';
+  $('#reconnectText').textContent = 'Rode "docker compose up -d" na pasta do Vinco e recarregue esta página.';
 }
 
 /* ------------------------------------------------------------------ */
@@ -2041,7 +2335,7 @@ function searchIndex() {
   (state.docker?.containers || []).forEach((c) => {
     const url = c.state === 'running' ? containerUrl(c) : '';
     const reg = state.projects.find((p) => p.path === c.workdir);
-    items.push({ kind: 'docker', title: c.project ? `${reg?.name || prettify(c.project)} · ${containerLabel(c)}` : containerLabel(c),
+    items.push({ kind: 'docker', title: c.project ? `${reg?.name || projectTitle(c.project, c.workdir)} · ${containerLabel(c)}` : containerLabel(c),
       sub: `${c.state}${c.ports.length ? ' · ' + c.ports.map((p) => ':' + p.public).join(' ') : ''}`, color: 'sky', ico: 'box',
       hay: normalize(`${c.name} ${c.alias} ${reg?.name} ${c.project} ${c.service} ${c.image} ${c.ports.map((p) => p.public).join(' ')} docker`),
       run: () => (url ? window.open(url, '_blank', 'noopener') : toast('Container sem porta aberta', 'err')) });
@@ -2121,6 +2415,7 @@ function isDark() {
 }
 function syncThemeIcon() {
   $$('[data-action="theme"]').forEach((b) => { b.innerHTML = icon(isDark() ? 'sun' : 'moon'); });
+  $('#pluginFrame')?.contentWindow?.postMessage({ vinco: 1, type: 'theme', payload: isDark() ? 'dark' : 'light' }, '*');
   $$('meta[name="theme-color"]').forEach((m) => m.setAttribute('content', isDark() ? '#1A1A1A' : '#FAFAFA'));
 }
 function toggleTheme() {
@@ -2251,7 +2546,7 @@ function handleHash() {
   try { state.filter = localStorage.getItem('painel.filter') || 'all'; } catch { /* sem storage */ }
   state.homeFilter = state.filter === 'settings' ? 'all' : state.filter;
   try {
-    await Promise.all([loadState(), loadDocker(), loadDocs(), loadProjects()]);
+    await Promise.all([loadState(), loadDocker(), loadDocs(), loadProjects(), loadPlugins()]);
   } catch (e) {
     $('#board').innerHTML = `<div class="card-wrap" style="opacity:1;animation:none"><div class="card"><div class="banner err">${icon('alert')}Servidor indisponível: ${esc(e.message)}</div></div></div>`;
     return;

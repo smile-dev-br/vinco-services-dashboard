@@ -91,6 +91,11 @@
           </div>
         </section>
 
+        <!-- Página de um plugin: roda isolada (sandbox), sem acesso ao painel nem ao servidor -->
+        <section class="plugin-page" id="pluginPage" hidden>
+          <iframe id="pluginFrame" title="Plugin" sandbox="allow-scripts allow-forms"></iframe>
+        </section>
+
         <!-- Configurações: seções de um lado, conteúdo do outro (mesmo layout da documentação) -->
         <section class="wiki settings" id="settings" hidden>
           <aside class="wiki-side" aria-label="Seções das configurações">
@@ -192,6 +197,32 @@
   </dialog>
 
   <!-- Categorias -->
+  <!-- Plugin: cada plugin desenha o corpo do próprio modal -->
+  <dialog class="modal" id="pluginModal">
+    <div class="modal-box">
+      <header class="modal-head">
+        <span class="mono-tile" id="pluginTile"></span>
+        <h2 id="pluginTitle"></h2>
+        <button type="button" class="icon-btn" data-close aria-label="Fechar"><span data-icon="x"></span></button>
+      </header>
+      <div class="modal-body" id="pluginBody"></div>
+      <footer class="modal-foot">
+        <label class="switch"><input type="checkbox" id="pluginEnabled"><span class="track"></span><span id="pluginEnabledLabel">Desligado</span></label>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost" data-close>Fechar</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <!-- O Vinco reiniciando a si mesmo (plugin Vinco Docker, modo completo) -->
+  <div class="reconnect" id="reconnect" hidden>
+    <div class="reconnect-box">
+      <img src="icon.svg" alt="" width="48" height="48">
+      <strong id="reconnectTitle">Reiniciando o Vinco…</strong>
+      <p id="reconnectText">A tela volta sozinha quando ele estiver no ar.</p>
+    </div>
+  </div>
+
   <!-- Confirmação (no lugar do confirm() do navegador) -->
   <dialog class="modal modal-confirm" id="confirmModal">
     <form method="dialog" class="modal-box">

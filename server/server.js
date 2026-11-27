@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { spawn } = require('node:child_process');
+const zlib = require('node:zlib');
 
 const PORT = Number(process.env.PORT || 9081);
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
@@ -186,21 +187,26 @@ async function dockerOverview() {
         url: labels['dashboard.url'] || '',
         hidden: labels['dashboard.hide'] === 'true',
         self: selfId && c.Id.startsWith(selfId),
+        // O projeto do próprio Vinco aparece com o nome dele, não com o da pasta onde foi instalado
+        projectLabel: selfId && c.Id.startsWith(selfId) && labels['com.docker.compose.project'] ? 'Vinco · Painel de Serviços' : '',
         ports,
       };
     })
     .filter((c) => !c.hidden);
+  const mode = selfMode();
+  const visible = mode === 'hidden' ? list.filter((c) => !c.self) : list;
   return {
     available: true,
+    selfMode: mode,
     control: DOCKER_CONTROL,
     compose: composeEnabled(),
     projectsDir: PROJECTS_DIR,
     selfWorkdir: await getSelfWorkdir(),
     version: version ? version.Version : '',
     os: version ? `${version.Os}/${version.Arch}` : '',
-    running: list.filter((c) => c.state === 'running').length,
-    total: list.length,
-    containers: list,
+    running: visible.filter((c) => c.state === 'running').length,
+    total: visible.length,
+    containers: visible,
   };
 }
 
@@ -282,6 +288,285 @@ function discoverCompose() {
   };
   walk(PROJECTS_DIR, 0);
   return out.sort((a, b) => a.path.localeCompare(b.path, 'pt-BR'));
+}
+
+/* ------------------------------------------------------------------ */
+/* Plugins                                                             */
+/* ------------------------------------------------------------------ */
+// Um plugin é uma pasta com plugin.json (+ plugin.js na tela). Os que vêm com o Vinco ficam em
+// public/plugins/ e atualizam junto com ele. Desligados, não mudam nada no painel.
+// Permissões de sistema (ex: "docker-self") só valem para os plugins que vêm com o Vinco.
+const BUILTIN_PLUGINS_DIR = path.join(PUBLIC_DIR, 'plugins');
+db.exec("CREATE TABLE IF NOT EXISTS plugins (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, settings TEXT NOT NULL DEFAULT '{}')");
+
+// Plugins instalados por .zip ficam nos dados (volume), então sobrevivem às atualizações do Vinco
+const INSTALLED_PLUGINS_DIR = path.join(DATA_DIR, 'plugins');
+
+function readManifest(dir, builtin) {
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
+    if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(m.id || '')) return null;
+    return {
+      id: m.id, name: str(m.name, 60) || m.id, version: str(m.version, 20) || '1.0.0',
+      description: str(m.description, 300), author: str(m.author, 60), icon: str(m.icon, 30) || 'plug',
+      // Script no próprio painel (modal): só para os plugins que vêm com o Vinco. Os instalados rodam isolados na página deles
+      main: builtin && /^[\w.-]+\.js$/.test(m.main || '') ? m.main : '',
+      page: m.page && typeof m.page === 'object' && /^[\w.-]+\.html$/.test(m.page.file || '') ? {
+        file: m.page.file, title: str(m.page.title, 40) || str(m.name, 40) || m.id,
+        icon: str(m.page.icon, 30) || str(m.icon, 30) || 'plug',
+        badge: /^[\w-]{1,40}$/.test(m.page.badge || '') ? m.page.badge : '',
+      } : null,
+      defaults: m.defaults && typeof m.defaults === 'object' ? m.defaults : {},
+      permissions: builtin && Array.isArray(m.permissions) ? m.permissions.map(String) : [],
+      builtin,
+    };
+  } catch { return null; }
+}
+
+function listPlugins() {
+  const found = [];
+  for (const [root, builtin] of [[BUILTIN_PLUGINS_DIR, true], [INSTALLED_PLUGINS_DIR, false]]) {
+    try {
+      for (const d of fs.readdirSync(root, { withFileTypes: true })) {
+        const m = d.isDirectory() && readManifest(path.join(root, d.name), builtin);
+        if (m && m.id === d.name && !found.some((x) => x.id === m.id)) found.push(m);
+      }
+    } catch { /* pasta ainda não existe */ }
+  }
+  const saved = new Map(db.prepare('SELECT * FROM plugins').all().map((r) => [r.id, r]));
+  return found.sort((a, b) => a.name.localeCompare(b.name)).map((m) => {
+    const row = saved.get(m.id);
+    let settings = {};
+    try { settings = JSON.parse(row?.settings || '{}'); } catch { /* configuração inválida: usa o padrão */ }
+    const badge = m.page?.badge && row?.enabled ? q.pdCount.get(m.id, m.page.badge).n : 0;
+    return { ...m, enabled: !!row?.enabled, settings: { ...m.defaults, ...settings }, badge };
+  });
+}
+
+const pluginDir = (p) => path.join(p.builtin ? BUILTIN_PLUGINS_DIR : INSTALLED_PLUGINS_DIR, p.id);
+
+// Cofre dos plugins: cada plugin só lê e grava os próprios dados (o painel repassa os pedidos da página isolada)
+db.exec(`CREATE TABLE IF NOT EXISTS plugin_data (
+  plugin TEXT NOT NULL, collection TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (plugin, collection, id)
+)`);
+q.pdList = db.prepare('SELECT id, data, position, updated_at FROM plugin_data WHERE plugin = ? AND collection = ? ORDER BY position, updated_at');
+q.pdCount = db.prepare('SELECT COUNT(*) AS n FROM plugin_data WHERE plugin = ? AND collection = ?');
+q.pdTotal = db.prepare('SELECT COUNT(*) AS n FROM plugin_data WHERE plugin = ?');
+q.pdPut = db.prepare(`INSERT INTO plugin_data (plugin, collection, id, data, position) VALUES (?, ?, ?, ?,
+  (SELECT COALESCE(MIN(position), 1) - 1 FROM plugin_data WHERE plugin = ? AND collection = ?))
+  ON CONFLICT(plugin, collection, id) DO UPDATE SET data = excluded.data, updated_at = datetime('now')`);
+q.pdDel = db.prepare('DELETE FROM plugin_data WHERE plugin = ? AND collection = ? AND id = ?');
+q.pdPos = db.prepare('UPDATE plugin_data SET position = ? WHERE plugin = ? AND collection = ? AND id = ?');
+const PD_MAX_ITEM = 100_000;   // tamanho máximo de um item (JSON)
+const PD_MAX_ITEMS = 5000;     // itens por plugin
+
+/* ---------- .zip sem biblioteca: lê o diretório central e descompacta com zlib ---------- */
+const PLUGIN_EXT = /\.(json|js|css|html|svg|png|jpg|jpeg|webp|gif|woff2|md|txt)$/i;
+function readZip(buf, maxTotal = 5 * 1024 * 1024) {
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('Não é um arquivo .zip válido');
+  const count = buf.readUInt16LE(eocd + 10);
+  if (count > 300) throw new Error('O .zip tem arquivos demais (máximo 300)');
+  let p = buf.readUInt32LE(eocd + 16);
+  const files = [];
+  let total = 0;
+  for (let n = 0; n < count; n++) {
+    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw new Error('.zip corrompido');
+    const flags = buf.readUInt16LE(p + 8);
+    const method = buf.readUInt16LE(p + 10);
+    const csize = buf.readUInt32LE(p + 20);
+    const usize = buf.readUInt32LE(p + 24);
+    const nlen = buf.readUInt16LE(p + 28);
+    const xlen = buf.readUInt16LE(p + 30);
+    const clen = buf.readUInt16LE(p + 32);
+    const lho = buf.readUInt32LE(p + 42);
+    const name = buf.toString(flags & 0x800 ? 'utf8' : 'latin1', p + 46, p + 46 + nlen).replace(/\\/g, '/');
+    p += 46 + nlen + xlen + clen;
+    if (name.endsWith('/')) continue;
+    if (flags & 0x1) throw new Error('.zip com senha não é aceito');
+    total += usize;
+    if (total > maxTotal) throw new Error('O plugin passa de 5 MB descompactado');
+    if (lho + 30 > buf.length || buf.readUInt32LE(lho) !== 0x04034b50) throw new Error('.zip corrompido');
+    const start = lho + 30 + buf.readUInt16LE(lho + 26) + buf.readUInt16LE(lho + 28);
+    const raw = buf.subarray(start, start + csize);
+    let data;
+    if (method === 0) data = raw;
+    else if (method === 8) data = zlib.inflateRawSync(raw, { maxOutputLength: Math.max(usize, 1) });
+    else throw new Error(`Compressão não suportada em ${name}`);
+    if (data.length !== usize) throw new Error(`.zip corrompido (${name})`);
+    files.push({ name, data });
+  }
+  return files;
+}
+
+// Valida e instala um plugin a partir dos arquivos do .zip. Devolve o manifesto
+function installPluginZip(buf) {
+  let files = readZip(buf).filter((f) => !/(^|\/)(__MACOSX|\.DS_Store)/.test(f.name));
+  // Aceita o plugin na raiz do .zip ou dentro de uma única pasta
+  if (!files.some((f) => f.name === 'plugin.json')) {
+    const tops = new Set(files.map((f) => f.name.split('/')[0]));
+    if (tops.size === 1 && files.some((f) => f.name.split('/').length === 2 && f.name.endsWith('/plugin.json'))) {
+      const top = [...tops][0] + '/';
+      files = files.map((f) => ({ ...f, name: f.name.slice(top.length) }));
+    }
+  }
+  const manifest = files.find((f) => f.name === 'plugin.json');
+  if (!manifest) throw new Error('O .zip não tem plugin.json');
+  for (const f of files) {
+    const parts = f.name.split('/');
+    if (f.name.startsWith('/') || parts.some((x) => x === '..' || x === '' || x.startsWith('.'))) throw new Error(`Caminho não permitido no .zip: ${f.name}`);
+    if (!PLUGIN_EXT.test(f.name)) throw new Error(`Tipo de arquivo não permitido no plugin: ${f.name}`);
+  }
+  let m;
+  try { m = JSON.parse(manifest.data.toString('utf8')); } catch { throw new Error('plugin.json inválido'); }
+  if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(m.id || '')) throw new Error('plugin.json: "id" inválido (letras minúsculas, números e hífen)');
+  // "vinco-" é reservado aos plugins que vêm com o Vinco: ninguém se passa por um plugin oficial
+  if (m.id.startsWith('vinco-') || fs.existsSync(path.join(BUILTIN_PLUGINS_DIR, m.id))) throw new Error(`"${m.id}": nomes começando com "vinco-" são reservados aos plugins que vêm com o Vinco`);
+  if (!m.page?.file || !files.some((f) => f.name === m.page.file)) throw new Error('plugin.json: "page.file" precisa apontar para uma página .html do plugin');
+  // Instala numa pasta temporária e troca de uma vez (atualizar um plugin = instalar de novo)
+  const final = path.join(INSTALLED_PLUGINS_DIR, m.id);
+  const tmp = `${final}.novo-${Date.now()}`;
+  fs.mkdirSync(tmp, { recursive: true });
+  try {
+    for (const f of files) {
+      const target = path.join(tmp, f.name);
+      if (!target.startsWith(tmp + path.sep)) throw new Error(`Caminho não permitido no .zip: ${f.name}`);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, f.data);
+    }
+    if (!readManifest(tmp, false)) throw new Error('plugin.json inválido');
+    fs.rmSync(final, { recursive: true, force: true });
+    fs.renameSync(tmp, final);
+  } catch (e) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    throw e;
+  }
+  return readManifest(final, false);
+}
+
+const pluginOn = (id) => listPlugins().find((p) => p.id === id && p.enabled) || null;
+
+// Projeto do próprio Vinco no Docker: escondido (padrão), simplificado ou completo (plugin "vinco-docker")
+function selfMode() {
+  const p = pluginOn('vinco-docker');
+  if (!p || !p.permissions.includes('docker-self')) return 'hidden';
+  return p.settings.mode === 'full' ? 'full' : 'simple';
+}
+
+// Ações no próprio projeto rodam num container auxiliar separado: recriar o Vinco por dentro
+// mataria o comando no meio do caminho. O auxiliar usa a mesma imagem (tem docker e compose),
+// continua vivo enquanto o painel é recriado e se apaga sozinho no fim (--rm).
+async function runHelper(dir, file, action) {
+  const info = await dockerRequest('GET', `/containers/${selfId}/json`);
+  const name = `vinco-auxiliar-${Date.now()}`;
+  const args = ['run', '-d', '--rm', '--name', name, '--label', 'dashboard.hide=true',
+    '-v', '/var/run/docker.sock:/var/run/docker.sock', '-v', `${dir}:${dir}`, '-w', dir,
+    '--entrypoint', 'docker', info.Image,
+    'compose', '--ansi', 'never', '--project-directory', dir, '-f', path.join(dir, file), ...COMPOSE_ACTIONS[action]];
+  await new Promise((resolve, reject) => {
+    const child = spawn('docker', args);
+    let err = '';
+    child.stderr.on('data', (c) => { err += c; });
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(err.trim() || `docker run terminou com código ${code}`))));
+  });
+  return name;
+}
+
+// Roda um comando num container auxiliar e espera o fim (para comandos curtos, como o git).
+// A pasta do projeto é montada com escrita; "user" roda com o dono da pasta para não deixar arquivos de root.
+async function helperExec({ dir, user = '', entrypoint, args, mounts = [], timeout = 180_000 }) {
+  const info = await dockerRequest('GET', `/containers/${selfId}/json`);
+  const a = ['run', '--rm', '--label', 'dashboard.hide=true', '-e', 'HOME=/tmp', '-e', 'GIT_TERMINAL_PROMPT=0', '-v', `${dir}:${dir}`, '-w', dir];
+  if (user) a.push('--user', user);
+  for (const m of mounts) a.push('-v', `${m}:${m}:ro`);
+  a.push('--entrypoint', entrypoint, info.Image, ...args);
+  return new Promise((resolve) => {
+    const child = spawn('docker', a);
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => child.kill('SIGTERM'), timeout);
+    child.stdout.on('data', (c) => { out += c; });
+    child.stderr.on('data', (c) => { err += c; });
+    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out, err: e.message }); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, out, err }); });
+  });
+}
+
+/* ---------- Atualização do próprio Vinco (plugin "vinco-update") ---------- */
+async function selfInfo() {
+  const info = await dockerRequest('GET', `/containers/${selfId}/json`);
+  const labels = info.Config.Labels || {};
+  const dir = labels['com.docker.compose.project.working_dir'] || '';
+  const file = path.basename((labels['com.docker.compose.project.config_files'] || '').split(',')[0] || 'docker-compose.yml');
+  return { dir, file };
+}
+
+// Seções "@@nome" na saída do script viram um objeto
+const sections = (text) => {
+  const o = {};
+  let cur = null;
+  for (const line of text.split('\n')) {
+    const m = line.match(/^@@(\w+)$/);
+    if (m) { cur = m[1]; o[cur] = []; } else if (cur) o[cur].push(line);
+  }
+  for (const k of Object.keys(o)) o[k] = o[k].join('\n').trim();
+  return o;
+};
+
+const GIT_FN = `G() { GIT_OPTIONAL_LOCKS=0 git -c safe.directory='*' "$@"; }`;
+
+// O auxiliar não tem as chaves SSH do usuário: endereços git@/ssh:// viram https (repositório público)
+const httpsRemote = (url) => url
+  .replace(/^git@([^:]+):(.+)$/, 'https://$1/$2')
+  .replace(/^ssh:\/\/git@([^/]+)\/(.+)$/, 'https://$1/$2');
+
+async function updateStatus(branch, check) {
+  const { dir } = await selfInfo();
+  if (!dir) throw new Error('Não sei em que pasta o Vinco está instalado (ele foi iniciado sem docker compose?)');
+  const own = await helperExec({ dir, entrypoint: 'stat', args: ['-c', '%u:%g', dir] });
+  const user = own.code === 0 ? own.out.trim() : '';
+  const info = sections((await helperExec({ dir, user, entrypoint: 'sh', args: ['-c', `${GIT_FN}
+echo @@repo; G rev-parse --is-inside-work-tree 2>/dev/null || exit 0
+echo @@branch; G rev-parse --abbrev-ref HEAD
+echo @@head; G log -1 --format='%h%x09%cI%x09%s'
+echo @@remote; G remote get-url origin 2>/dev/null
+echo @@dirty; G status --porcelain --untracked-files=no`] })).out);
+  const st = { dir, user, branch, repo: info.repo === 'true', current: info.branch || '', dirty: !!info.dirty, remote: '', head: null };
+  if (!st.repo) return st;
+  const [hash, date, ...subj] = (info.head || '').split('\t');
+  st.head = { hash, date, subject: subj.join('\t') };
+  st.remote = httpsRemote(info.remote || '');
+  if (!check) return st;
+  if (!st.remote) { st.error = 'O repositório não tem um endereço "origin" para buscar atualizações'; return st; }
+  const local = st.remote.startsWith('/') ? [st.remote] : [];
+  const r = await helperExec({ dir, user, mounts: local, entrypoint: 'sh', args: ['-c', `${GIT_FN}
+echo @@fetch; G fetch --quiet --no-tags "$1" "$2" 2>&1 || { echo; echo FALHOU; exit 0; }
+echo @@behind; G log --format='%h%x09%cI%x09%s' -n 50 HEAD..FETCH_HEAD
+echo @@behindcount; G rev-list --count HEAD..FETCH_HEAD
+echo @@ahead; G rev-list --count FETCH_HEAD..HEAD
+echo @@extras; G diff --name-only HEAD FETCH_HEAD -- gnome-extension desktop-app`, 'sh', st.remote, branch] });
+  const c = sections(r.out);
+  if (/FALHOU/.test(c.fetch || '') || r.code !== 0) {
+    st.error = `Não consegui buscar a versão nova em ${st.remote} (${branch}). Confira a internet e se o repositório está público.`;
+    st.detail = (c.fetch || r.err).replace(/FALHOU/, '').trim().slice(0, 500);
+    return st;
+  }
+  st.behind = Number(c.behindcount) || 0;
+  st.ahead = Number(c.ahead) || 0;
+  st.commits = (c.behind || '').split('\n').filter(Boolean).map((l) => { const [h, d, ...x] = l.split('\t'); return { hash: h, date: d, subject: x.join('\t') }; });
+  st.extras = !!c.extras; // a versão nova muda o ícone ao lado do relógio ou o app de janela
+  return st;
+}
+
+function updatePlugin() {
+  const p = pluginOn('vinco-update');
+  return p && p.permissions.includes('self-update') ? p : null;
 }
 
 const jobs = new Map();
@@ -732,12 +1017,12 @@ function send(res, status, body, headers = {}) {
   res.end(payload);
 }
 
-function readJson(req) {
+function readJson(req, max = 1e6) {
   return new Promise((resolve, reject) => {
     let body = '';
     req.on('data', (c) => {
       body += c;
-      if (body.length > 1e6) { req.destroy(); reject(new Error('payload grande demais')); }
+      if (body.length > max) { req.destroy(); reject(new Error('payload grande demais')); }
     });
     req.on('end', () => {
       try { resolve(body ? JSON.parse(body) : {}); } catch { reject(new Error('JSON inválido')); }
@@ -746,7 +1031,7 @@ function readJson(req) {
   });
 }
 
-function serveFile(res, root, relPath, cache = 'no-cache', sandbox = false) {
+function serveFile(res, root, relPath, cache = 'no-cache', sandbox = false, csp = '') {
   const target = path.resolve(root, '.' + path.posix.normalize('/' + relPath));
   if (!target.startsWith(path.resolve(root))) return send(res, 403, 'proibido');
   fs.stat(target, (err, st) => {
@@ -758,6 +1043,9 @@ function serveFile(res, root, relPath, cache = 'no-cache', sandbox = false) {
       'X-Content-Type-Options': 'nosniff',
       // Arquivos do usuário em HTML/SVG rodam isolados, sem acesso à API do painel
       ...(sandbox && /\.(html?|svg)$/i.test(target) ? { 'Content-Security-Policy': 'sandbox allow-popups' } : {}),
+      ...(csp && /\.(html?|svg)$/i.test(target) ? { 'Content-Security-Policy': csp } : {}),
+      // Fontes: as páginas de plugin rodam isoladas (origem própria) e precisam desta permissão para usar as fontes do Vinco
+      ...(/\.woff2$/i.test(target) ? { 'Access-Control-Allow-Origin': '*' } : {}),
     };
     // Pedido parcial (o player de vídeo/áudio usa para avançar e voltar)
     const range = /^bytes=(\d*)-(\d*)$/.exec(res.req?.headers.range || '');
@@ -926,6 +1214,10 @@ function buildBackup(prefs = {}) {
       name: x.name, path: x.path, extensions: x.extensions, recursive: !!x.recursive,
       max_depth: x.max_depth, exclude: x.exclude, sort: x.sort, show: x.show,
     })),
+    plugins: listPlugins().map((x) => (Object.keys(x.settings).length ? { id: x.id, enabled: x.enabled, settings: x.settings } : { id: x.id, enabled: x.enabled })),
+    // Dados dos plugins (notas, tarefas…). Cada item vai como texto JSON
+    plugin_data: db.prepare('SELECT * FROM plugin_data ORDER BY plugin, collection, position').all()
+      .map((r) => ({ plugin: r.plugin, collection: r.collection, id: r.id, position: r.position, data: r.data })),
   };
 }
 
@@ -961,7 +1253,17 @@ function readBackup(text) {
     return { name: str(x.name, 80) || path.basename(raw), path: abs || raw, allowed: !!abs, exists: !!abs && fs.existsSync(abs), ...normalizeRules(x) };
   });
   const theme = ['light', 'dark'].includes(data.preferences?.theme) ? data.preferences.theme : '';
-  return { categories, projects, services, sources, prefs: { theme, filter: str(data.preferences?.filter, 40) }, exported_at: str(data.exported_at, 40) };
+  // Plugins: só os que existem nesta instalação; configurações só com valores simples
+  const known = new Set(listPlugins().map((x) => x.id));
+  const plugins = arr(data.plugins).filter((x) => known.has(x.id)).map((x) => ({
+    id: x.id, enabled: x.enabled === true,
+    settings: Object.fromEntries(Object.entries(x.settings && typeof x.settings === 'object' ? x.settings : {})
+      .filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v)).map(([k, v]) => [k, typeof v === 'string' ? str(v, 500) : v])),
+  }));
+  const pluginData = arr(data.plugin_data).filter((x) => /^[a-z0-9-]+$/.test(x.plugin || '') && /^[\w-]{1,40}$/.test(x.collection || '') && /^[\w-]{1,64}$/.test(String(x.id ?? ''))
+    && typeof x.data === 'string' && x.data.length <= PD_MAX_ITEM && (() => { try { JSON.parse(x.data); return true; } catch { return false; } })())
+    .map((x) => ({ plugin: x.plugin, collection: x.collection, id: String(x.id), position: Number(x.position) || 0, data: x.data }));
+  return { categories, projects, services, sources, plugins, pluginData, prefs: { theme, filter: str(data.preferences?.filter, 40) }, exported_at: str(data.exported_at, 40) };
 }
 
 function backupSummary(b) {
@@ -972,6 +1274,8 @@ function backupSummary(b) {
     projects: b.projects.length,
     service_names: b.services.length,
     doc_sources: b.sources.filter((x) => x.allowed).length,
+    plugins: b.plugins.filter((x) => x.enabled).map((x) => x.id),
+    plugin_data: b.pluginData.length,
     prefs: b.prefs,
     // Caminhos que não existem nesta máquina: são importados, mas não vão funcionar aqui
     missing: [...b.projects.filter((p) => !p.exists).map((p) => p.path), ...b.sources.filter((x) => x.allowed && !x.exists).map((x) => x.path)],
@@ -1022,6 +1326,13 @@ function restoreBackup(b, mode) {
       q.insSource.run(x.name, x.path, x.extensions, x.recursive, x.max_depth, x.exclude, x.sort, x.show);
       added.doc_sources++;
     }
+    // Substituindo: os plugins ficam como no arquivo. Mesclando: só os que ainda não foram configurados aqui
+    const setPlugin = db.prepare(`INSERT INTO plugins (id, enabled, settings) VALUES (?, ?, ?)
+      ON CONFLICT(id) DO ${replace ? 'UPDATE SET enabled = excluded.enabled, settings = excluded.settings' : 'NOTHING'}`);
+    for (const x of b.plugins) setPlugin.run(x.id, x.enabled ? 1 : 0, JSON.stringify(x.settings));
+    if (replace) db.exec('DELETE FROM plugin_data');
+    const insPd = db.prepare('INSERT OR IGNORE INTO plugin_data (plugin, collection, id, data, position) VALUES (?, ?, ?, ?, ?)');
+    for (const x of b.pluginData) insPd.run(x.plugin, x.collection, x.id, x.data, x.position);
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');
@@ -1030,10 +1341,22 @@ function restoreBackup(b, mode) {
   return added;
 }
 
+// Pedidos de alteração só valem quando vêm do próprio painel. Bloqueia sites abertos no navegador
+// (e páginas de plugin isoladas) que tentem mandar pedidos "escondidos" para o Vinco.
+// Programas que não são navegador (como a extensão do GNOME) não mandam esses cabeçalhos e continuam funcionando.
+function crossSite(req) {
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return true;
+  const origin = req.headers.origin;
+  if (!origin) return false;
+  try { return new URL(origin).host !== req.headers.host; } catch { return true; }
+}
+
 async function api(req, res, url) {
   const p = url.pathname;
   const m = req.method;
   let mm;
+  if (m !== 'GET' && m !== 'HEAD' && crossSite(req)) return send(res, 403, { error: 'Pedido de outro site bloqueado' });
 
   if (p === '/api/state' && m === 'GET') {
     return send(res, 200, {
@@ -1082,6 +1405,93 @@ async function api(req, res, url) {
     db.exec('COMMIT');
     return send(res, 200, { ok: true });
   }
+  if (p === '/api/plugins' && m === 'GET') return send(res, 200, { plugins: listPlugins() });
+  if (p === '/api/plugins/install' && m === 'POST') {
+    const { zip } = await readJson(req, 8e6);
+    const buf = Buffer.from(String(zip || ''), 'base64');
+    if (buf.length < 22) return send(res, 400, { error: 'Arquivo vazio ou inválido' });
+    const m2 = installPluginZip(buf);
+    return send(res, 201, listPlugins().find((x) => x.id === m2.id));
+  }
+  if ((mm = p.match(/^\/api\/plugins\/([a-z0-9-]+)$/)) && m === 'DELETE') {
+    const plugin = listPlugins().find((x) => x.id === mm[1]);
+    if (!plugin) return send(res, 404, { error: 'Plugin não encontrado' });
+    if (plugin.builtin) return send(res, 400, { error: 'Plugins que vêm com o Vinco não podem ser removidos: desligue-o' });
+    fs.rmSync(path.join(INSTALLED_PLUGINS_DIR, plugin.id), { recursive: true, force: true });
+    db.prepare('DELETE FROM plugin_data WHERE plugin = ?').run(plugin.id);
+    db.prepare('DELETE FROM plugins WHERE id = ?').run(plugin.id);
+    return send(res, 200, { ok: true });
+  }
+
+  // Cofre: dados de cada plugin, por coleção. Só para plugins ligados que têm página
+  if ((mm = p.match(/^\/api\/plugin-data\/([a-z0-9-]+)\/([\w-]{1,40})(?:\/([\w-]{1,64}))?$/))) {
+    const plugin = pluginOn(mm[1]);
+    if (!plugin?.page) return send(res, 403, { error: 'Plugin desligado' });
+    const [, pid, col, id] = mm;
+    if (!id && m === 'GET') {
+      return send(res, 200, { items: q.pdList.all(pid, col).map((r) => { let data = null; try { data = JSON.parse(r.data); } catch { /* item corrompido */ } return { id: r.id, data, position: r.position, updated_at: r.updated_at }; }) });
+    }
+    if (!id && m === 'PUT') {
+      const { order } = await readJson(req);
+      db.exec('BEGIN');
+      (Array.isArray(order) ? order : []).slice(0, PD_MAX_ITEMS).forEach((x, i) => q.pdPos.run(i, pid, col, String(x)));
+      db.exec('COMMIT');
+      return send(res, 200, { ok: true });
+    }
+    if (id && m === 'PUT') {
+      const { data } = await readJson(req, PD_MAX_ITEM + 1000);
+      const json = JSON.stringify(data ?? null);
+      if (json.length > PD_MAX_ITEM) return send(res, 413, { error: 'Item grande demais (máximo 100 KB)' });
+      const exists = q.pdList.all(pid, col).some((r) => r.id === id);
+      if (!exists && q.pdTotal.get(pid).n >= PD_MAX_ITEMS) return send(res, 413, { error: 'O plugin chegou ao limite de itens' });
+      q.pdPut.run(pid, col, id, json, pid, col);
+      return send(res, 200, { id, data });
+    }
+    if (id && m === 'DELETE') { q.pdDel.run(pid, col, id); return send(res, 200, { ok: true }); }
+  }
+  if ((mm = p.match(/^\/api\/plugins\/([a-z0-9-]+)$/)) && m === 'PUT') {
+    const plugin = listPlugins().find((x) => x.id === mm[1]);
+    if (!plugin) return send(res, 404, { error: 'Plugin não encontrado' });
+    const b = await readJson(req);
+    const enabled = 'enabled' in b ? (b.enabled ? 1 : 0) : (plugin.enabled ? 1 : 0);
+    // Só guarda as chaves que o plugin declara (com valores simples)
+    const settings = { ...plugin.settings };
+    if (b.settings && typeof b.settings === 'object') {
+      for (const k of Object.keys(plugin.defaults)) {
+        const v = b.settings[k];
+        if (v !== undefined && ['string', 'number', 'boolean'].includes(typeof v)) settings[k] = typeof v === 'string' ? str(v, 500) : v;
+      }
+    }
+    db.prepare('INSERT INTO plugins (id, enabled, settings) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, settings = excluded.settings')
+      .run(plugin.id, enabled, JSON.stringify(settings));
+    return send(res, 200, listPlugins().find((x) => x.id === plugin.id));
+  }
+
+  if (p === '/api/update/status' && m === 'GET') {
+    const plug = updatePlugin();
+    if (!plug) return send(res, 403, { error: 'Ligue o plugin Vinco Atualização' });
+    return send(res, 200, await updateStatus(str(plug.settings.branch, 100) || 'main', url.searchParams.has('check')));
+  }
+  if (p === '/api/update/run' && m === 'POST') {
+    const plug = updatePlugin();
+    if (!plug) return send(res, 403, { error: 'Ligue o plugin Vinco Atualização' });
+    if (!DOCKER_CONTROL) return send(res, 403, { error: 'O controle do Docker está desligado (DOCKER_CONTROL=false)' });
+    const branch = str(plug.settings.branch, 100) || 'main';
+    const st = await updateStatus(branch, true);
+    if (!st.repo) return send(res, 409, { error: 'O Vinco não foi instalado com git: atualize rodando o instalador de novo' });
+    if (st.error) return send(res, 409, { error: st.error });
+    if (st.dirty) return send(res, 409, { error: 'Há alterações nos arquivos do Vinco: não vou atualizar para não perdê-las' });
+    if (st.ahead) return send(res, 409, { error: 'Esta pasta tem versões que não estão no GitHub: atualize pelo git' });
+    if (!st.behind) return send(res, 409, { error: 'O Vinco já está na versão mais nova' });
+    const local = st.remote.startsWith('/') ? [st.remote] : [];
+    const r = await helperExec({ dir: st.dir, user: st.user, mounts: local, entrypoint: 'sh', args: ['-c', `${GIT_FN}
+G fetch --quiet --no-tags "$1" "$2" && G merge --ff-only --quiet FETCH_HEAD`, 'sh', st.remote, branch] });
+    if (r.code !== 0) return send(res, 500, { error: `O git pull falhou: ${(r.err || r.out).trim().slice(0, 400)}` });
+    // Código novo no disco: reconstrói o Vinco pelo container auxiliar (sobrevive à recriação do painel)
+    const { file } = await selfInfo();
+    return send(res, 202, { detached: await runHelper(st.dir, file, 'build'), from: st.head?.hash, updated: st.behind, extras: st.extras });
+  }
+
   if (p === '/api/backup' && m === 'GET') {
     const prefs = { theme: str(url.searchParams.get('theme'), 10), filter: str(url.searchParams.get('filter'), 40) };
     const day = new Date().toISOString().slice(0, 10);
@@ -1160,7 +1570,7 @@ async function api(req, res, url) {
     const list = await dockerRequest('GET', '/containers/json?all=1');
     const target = list.find((c) => c.Id.startsWith(mm[1]));
     if (!target) return send(res, 404, { error: 'Container não encontrado' });
-    if (selfId && target.Id.startsWith(selfId)) return send(res, 400, { error: 'O painel não pode controlar a si mesmo' });
+    if (selfId && target.Id.startsWith(selfId) && selfMode() !== 'full') return send(res, 400, { error: 'O painel não pode controlar a si mesmo (ative o modo completo no plugin Vinco Docker)' });
     await dockerRequest('POST', `/containers/${target.Id}/${mm[2]}`, 30000);
     return send(res, 200, { ok: true });
   }
@@ -1171,7 +1581,9 @@ async function api(req, res, url) {
   if (p === '/api/projects/discover' && m === 'GET') {
     const registered = new Set(q.projects.all().map((x) => x.path));
     const self = await getSelfWorkdir();
-    return send(res, 200, { root: PROJECTS_DIR, items: discoverCompose().map((d) => ({ ...d, registered: registered.has(d.path), self: d.path === self })) });
+    const hideSelf = selfMode() === 'hidden';
+    const items = discoverCompose().filter((d) => !(hideSelf && d.path === self));
+    return send(res, 200, { root: PROJECTS_DIR, items: items.map((d) => ({ ...d, registered: registered.has(d.path), self: d.path === self })) });
   }
   if (p === '/api/projects' && m === 'POST') {
     if (!composeEnabled()) return send(res, 403, { error: 'Projetos compose desativados (configure PROJECTS_DIR e DOCKER_CONTROL)' });
@@ -1213,7 +1625,10 @@ async function api(req, res, url) {
     if (!COMPOSE_ACTIONS[b.action]) return send(res, 400, { error: 'Ação inválida' });
     const reg = q.projectByPath.get(path.resolve(String(b.path || '')));
     const { dir, file } = resolveCompose(b.path, reg?.file || b.file);
-    if (dir === (await getSelfWorkdir()) && b.action !== 'logs') return send(res, 400, { error: 'O painel não pode controlar o próprio projeto' });
+    if (dir === (await getSelfWorkdir()) && b.action !== 'logs') {
+      if (selfMode() !== 'full') return send(res, 400, { error: 'O painel não pode controlar o próprio projeto (ative o modo completo no plugin Vinco Docker)' });
+      return send(res, 202, { detached: await runHelper(dir, file, b.action) });
+    }
     const running = [...jobs.values()].find((j) => j.dir === dir && j.status === 'running' && j.action !== 'logs');
     if (running && b.action !== 'logs') return send(res, 409, { error: 'Já existe uma ação rodando nesse projeto', job: running.id });
     const job = startJob(dir, file, b.action, reg?.name || path.basename(dir));
@@ -1294,6 +1709,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'método não permitido');
     if (url.pathname.startsWith('/wiki/')) return handleWiki(req, res, url);
+    const pm = url.pathname.match(/^\/plugins\/([a-z0-9-]+)\/(.+)$/);
+    if (pm) {
+      const plugin = listPlugins().find((x) => x.id === pm[1]);
+      if (!plugin) return send(res, 404, 'plugin não encontrado');
+      return serveFile(res, pluginDir(plugin), decodeURIComponent(pm[2]), 'no-cache', false, 'sandbox allow-scripts allow-forms');
+    }
     if (url.pathname.startsWith('/vendor/')) return serveFile(res, VENDOR_DIR, decodeURIComponent(url.pathname.slice(8)), 'public, max-age=86400');
     const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
     return serveFile(res, PUBLIC_DIR, rel);

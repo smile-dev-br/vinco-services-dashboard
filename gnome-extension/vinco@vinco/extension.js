@@ -322,7 +322,7 @@ class Indicator extends PanelMenu.Button {
         for (const c of d.containers) {
             const key = c.project ? `p:${c.project}` : '';
             if (!groups.has(key))
-                groups.set(key, {name: c.project ? prettify(c.project) : 'Containers avulsos', dir: c.workdir, list: []});
+                groups.set(key, {name: c.project ? (c.projectLabel || prettify(c.project)) : 'Containers avulsos', dir: c.workdir, list: []});
             groups.get(key).list.push(c);
         }
         for (const p of this._data.projects) {

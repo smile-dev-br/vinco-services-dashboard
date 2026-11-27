@@ -1,0 +1,11 @@
+{
+  "id": "vinco-docker",
+  "name": "Vinco Docker",
+  "version": "1.0.0",
+  "description": "Mostra o projeto do próprio Vinco na lista do Docker, de forma simplificada (só ver logs e renomear) ou completa (todas as ações).",
+  "author": "Vinco",
+  "icon": "box",
+  "main": "plugin.js",
+  "permissions": ["docker-self"],
+  "defaults": { "mode": "simple" }
+}

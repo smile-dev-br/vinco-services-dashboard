@@ -1,6 +1,6 @@
 FROM node:24-alpine
 ENV NODE_ENV=production NODE_NO_WARNINGS=1 PORT=9081 DATA_DIR=/data
-RUN apk add --no-cache docker-cli docker-cli-compose docker-cli-buildx
+RUN apk add --no-cache docker-cli docker-cli-compose docker-cli-buildx git
 WORKDIR /app
 # Docsify (wiki das pastas de documentação), baixado no build e servido localmente: funciona sem internet.
 ARG DOCSIFY_VERSION=4.13.1
