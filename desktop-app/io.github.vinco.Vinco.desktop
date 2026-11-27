@@ -8,6 +8,6 @@ Icon=io.github.vinco.Vinco
 Terminal=false
 Categories=Utility;Development;
 Keywords=vinco;painel;serviços;docker;links;wiki;documentação;
-StartupNotify=true
+StartupNotify=false
 StartupWMClass=io.github.vinco.Vinco
 SingleMainWindow=true

@@ -122,6 +122,16 @@ const PainelApp = GObject.registerClass(class PainelApp extends Adw.Application 
             return false;
         });
 
+        // window.open() (busca Ctrl+K, portas dos containers…) pede uma janela nova pelo sinal "create",
+        // que não passa pelo decide-policy. Sem tratar, o pedido some e nada abre.
+        settings.javascript_can_open_windows_automatically = true;
+        webview.connect('create', (_wv, action) => {
+            const uri = action.get_request()?.get_uri() || '';
+            if (uri && !uri.startsWith('about:'))
+                openExternal(uri);
+            return null;
+        });
+
         webview.connect('load-failed', (_wv, _event, failingUri, error) => {
             try {
                 if (error.matches(WebKit.NetworkError, WebKit.NetworkError.CANCELLED))
