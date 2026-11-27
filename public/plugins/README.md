@@ -31,7 +31,7 @@ Estes plugins ficam nesta pasta (`public/plugins/`) e **atualizam junto com o Vi
 
 Se você quer criar um plugin para compartilhar, faça um **plugin com página**.
 
-**Exemplo pronto:** [`vinco-demo.zip`](vinco-demo.zip), nesta pasta. É um plugin pequeno e comentado (uma lista de recados) que usa o cofre, os avisos, a confirmação e o tema. Instale para ver funcionando, ou descompacte para usar de modelo. Dentro dele, o plugin se chama `demo`, porque nomes começando com `vinco-` são reservados aos plugins que vêm com o Vinco.
+**Exemplo pronto:** [`vinco-demo.zip`](vinco-demo.zip), nesta pasta. É um plugin pequeno e comentado (uma lista de recados) que usa o cofre, os avisos, a confirmação, os alertas do sino e o tema. Instale para ver funcionando, ou descompacte para usar de modelo. Dentro dele, o plugin se chama `demo`, porque nomes começando com `vinco-` são reservados aos plugins que vêm com o Vinco.
 
 ---
 
@@ -128,6 +128,7 @@ document.getElementById('novo').addEventListener('click', async () => {
 | `await coleção.order([ids…])` | Salva a ordem dos itens |
 | `await Vinco.toast(texto, 'err')` | Aviso rápido no canto da tela do Vinco (`'err'` para erro) |
 | `await Vinco.confirm({ title, text, ok, danger })` | Pede confirmação no modal do Vinco. Devolve `true` ou `false`. |
+| `await Vinco.notify({ title, text, level })` | Manda um alerta para o sino do Vinco. `level`: `info`, `ok`, `warn` ou `err`. Até 30 por hora. Clicar no alerta abre a página do plugin. |
 | `Vinco.onTheme(fn)` | Avisa quando o tema do Vinco muda. O SDK já aplica o tema sozinho. |
 | `Vinco.newId()` | Gera um id novo para um item |
 
@@ -272,6 +273,7 @@ As três funções são opcionais e podem ser `async`. O corpo do modal é recri
 | `await ctx.save({ chave: valor })` | Salva a configuração. Só aceita as chaves de `defaults`, com valores texto (até 500 caracteres), número ou verdadeiro/falso. |
 | `ctx.toast(mensagem, 'err')` | Aviso rápido no canto da tela (`'err'` para erro) |
 | `await ctx.confirm({ title, text, ok, danger })` | Pede confirmação no modal do Vinco. Devolve `true` ou `false`. |
+| `await ctx.notify({ title, text, level })` | Manda um alerta para o sino do Vinco (até 30 por hora) |
 | `await ctx.refreshDocker()` | Recarrega a lista do Docker |
 | `await ctx.api(caminho, { method, body })` | Fala direto com o servidor do Vinco |
 | `ctx.waitForVinco(título, texto)` | Mostra a tela "reconectando" e recarrega a página quando o Vinco voltar |

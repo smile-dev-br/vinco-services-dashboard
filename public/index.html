@@ -44,6 +44,7 @@
           <span class="stat live" id="statLive"><i></i>Live</span>
         </div>
         <div class="top-actions">
+          <button class="icon-btn bell" type="button" id="bellBtn" aria-label="Notificações" aria-haspopup="dialog" aria-expanded="false"><span data-icon="bell"></span><span class="bell-count" id="bellCount" hidden></span></button>
           <button class="search-btn" type="button" data-action="search" aria-label="Buscar">
             <span data-icon="search"></span><span class="hide-sm">Buscar…</span><kbd class="hide-sm">Ctrl K</kbd>
           </button>
@@ -197,6 +198,17 @@
   </dialog>
 
   <!-- Categorias -->
+  <!-- Central de notificações (o sino) -->
+  <section class="notif-panel" id="notifPanel" role="dialog" aria-label="Notificações" hidden>
+    <header class="notif-head">
+      <strong>Notificações</strong>
+      <span class="spacer"></span>
+      <button type="button" class="notif-clear" id="notifClear">Limpar tudo</button>
+      <button type="button" class="icon-btn" id="notifClose" aria-label="Fechar"><span data-icon="x"></span></button>
+    </header>
+    <ul class="notif-list" id="notifList"></ul>
+  </section>
+
   <!-- Plugin: cada plugin desenha o corpo do próprio modal -->
   <dialog class="modal" id="pluginModal">
     <div class="modal-box">

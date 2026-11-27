@@ -12,6 +12,7 @@ Vinco is a small web app you run on your own computer with Docker. It gives you 
 - **See your Docker containers automatically**, grouped by project, with their status and clickable ports. You can also start, stop and restart them, and run `docker compose` commands on your projects with the output shown live.
 - **Read your Markdown documentation as a wiki.** Point it at a folder full of `.md` files and it opens beside the menu, with a folder tree, search and a table of contents. Videos, PDFs, JSON and images open in the same place.
 - **Find anything with `Ctrl + K`.**
+- **A notification bell**: tells you when a site goes down, a container stops by itself, a new Docker project shows up, a documentation folder disappears or a new Vinco version is out. Vinco keeps watching even with the panel closed.
 - **Add plugins** you switch on and off: notes (Post-it), a task list, one-click updates and more. You can install plugins made by other people from a `.zip` (they run isolated) and build your own.
 
 It works on a phone too. And on Linux with GNOME there is an optional icon next to the clock and a desktop app with its own window.
@@ -149,6 +150,7 @@ Quick dictionary for the interface:
 | Categorias | Categories |
 | Novo link | New link |
 | Buscar | Search |
+| Notificações / Limpar tudo | Notifications / Clear all |
 | Documentação | Documentation |
 | Subir / Parar / Reiniciar / Derrubar | Start (up) / Stop / Restart / Tear down (down) |
 | Salvar / Cancelar / Excluir | Save / Cancel / Delete |
@@ -206,6 +208,26 @@ Click **Configurações** at the bottom of the left menu (on a phone, the gear a
 - **Plugins**: switch the extra tools on and off and install plugins from a `.zip`. See [6. Plugins](#6-plugins).
 
 Clicking a category in the left menu shows only its links, as large tiles.
+
+### Notifications (the bell)
+
+The bell, left of the search box, shows how many new alerts arrived. Click it to see the list. Clicking an alert takes you to it (Docker, Documentation, the link's category or the plugin). You can also delete an alert or **Limpar tudo** (clear all).
+
+**Vinco keeps watching by itself**, even with the panel closed: when you open it, the bell already shows what happened while you were away.
+
+| Alert | When it shows up |
+|---|---|
+| Link down / back up | A site stopped answering in **two checks in a row** (every 3 minutes), or came back. `localhost` links are not included: they can only be checked with the panel open on that PC. |
+| Container stopped / running again / removed | It changed without you asking. When several containers of the same project change together, you get a single alert. |
+| Container unhealthy / recovered | The healthcheck became `unhealthy`, or went back to normal |
+| New Docker project | A compose project Vinco had never seen started running |
+| Documentation folder not found / found again | A registered folder disappeared (moved, renamed, disk unplugged…) or came back |
+| New Vinco version | With the **Vinco Atualização** plugin on: it checks every 6 hours and tells you once per version |
+| Plugin alerts | Any plugin can send an alert (up to 30 per hour) |
+
+- **What you do through the panel doesn't become an alert.** If you stop a container or start a project from Vinco, the bell stays quiet (the quick notice in the corner already confirms it).
+- **For the first 2 minutes after Vinco starts, it only watches.** When you turn your computer on, containers come up one by one, and that shouldn't become alerts.
+- Vinco keeps the 300 most recent alerts.
 
 ### Search everything
 
@@ -381,7 +403,7 @@ Notes and tasks are stored in Vinco and included in the `.vinco` backup (Configu
 
 ### Build your own plugin
 
-A plugin is a folder with a `plugin.json` (name, version, icon and page) and an `index.html` page that loads Vinco's SDK (`/plugin-sdk.js` and `/plugin-sdk.css`). Through the SDK, the page stores and reads its own data, shows notices, asks for confirmation and follows the light or dark theme. Then zip the folder.
+A plugin is a folder with a `plugin.json` (name, version, icon and page) and an `index.html` page that loads Vinco's SDK (`/plugin-sdk.js` and `/plugin-sdk.css`). Through the SDK, the page stores and reads its own data, shows notices, asks for confirmation, **sends alerts to the bell** (`Vinco.notify`) and follows the light or dark theme. Then zip the folder.
 
 The full guide (format, SDK, ready-made styles, limits and packaging) is in **[public/plugins/README.md](public/plugins/README.md)** (in Portuguese). A plugin `id` can't start with `vinco-`: that prefix is reserved for the plugins shipped with Vinco.
 

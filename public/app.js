@@ -1856,6 +1856,119 @@ async function saveCatOrder(list) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Central de notificações (o sino)                                    */
+/* ------------------------------------------------------------------ */
+// Quem gera os alertas é o servidor (vigia mesmo com o painel fechado). Aqui só mostramos.
+state.notifs = { items: [], unread: 0 };
+
+async function loadNotifications() {
+  try { state.notifs = await api('/api/notifications'); } catch { return; }
+  renderBell();
+  if (!$('#notifPanel').hidden) renderNotifList();
+}
+
+function renderBell() {
+  const n = state.notifs.unread;
+  const badge = $('#bellCount');
+  badge.hidden = !n;
+  badge.textContent = n > 99 ? '99+' : String(n);
+  $('#bellBtn').classList.toggle('has-unread', n > 0);
+  $('#bellBtn').setAttribute('aria-label', n ? `Notificações: ${n} ${n === 1 ? 'nova' : 'novas'}` : 'Notificações');
+}
+
+function timeAgo(iso) {
+  const t = new Date(iso);
+  const s = (Date.now() - t) / 1000;
+  if (Number.isNaN(s)) return '';
+  if (s < 60) return 'agora';
+  if (s < 3600) return `há ${Math.floor(s / 60)} min`;
+  if (s < 86400) return `há ${Math.floor(s / 3600)} h`;
+  if (s < 2 * 86400) return 'ontem';
+  return t.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+}
+
+const NOTIF_ICON = { err: 'alert', warn: 'alert', ok: 'checkcircle', info: 'bell' };
+function renderNotifList() {
+  const items = state.notifs.items;
+  $('#notifClear').hidden = !items.length;
+  $('#notifList').innerHTML = items.length ? items.map((n) => {
+    const plug = n.source !== 'vinco' ? state.plugins.find((x) => x.id === n.source) : null;
+    return `<li class="notif ${n.level}${n.read ? '' : ' unread'}">
+      <button type="button" class="notif-main" data-notif-go="${n.id}">
+        <span class="notif-ico">${icon(NOTIF_ICON[n.level] || 'bell')}</span>
+        <span class="notif-text">
+          <strong>${esc(n.title)}</strong>
+          ${n.text ? `<span>${esc(n.text)}</span>` : ''}
+          <small>${esc(timeAgo(n.created_at))}${plug ? ` · ${esc(plug.name)}` : ''}</small>
+        </span>
+      </button>
+      <button type="button" class="icon-btn notif-del" data-notif-del="${n.id}" aria-label="Apagar alerta">${icon('x')}</button>
+    </li>`;
+  }).join('') : `<li class="notif-empty">${icon('bell')}<span>Nada novo por aqui.</span></li>`;
+}
+
+function openNotifs() {
+  closeMenu();
+  renderNotifList();
+  $('#notifPanel').hidden = false;
+  $('#bellBtn').setAttribute('aria-expanded', 'true');
+  // Abrir o sino conta como "visto": o número some, e os novos continuam destacados nesta abertura
+  if (state.notifs.unread) {
+    api('/api/notifications/read', { method: 'POST' }).catch(() => {});
+    state.notifs.unread = 0;
+    renderBell();
+  }
+}
+function closeNotifs() {
+  if ($('#notifPanel').hidden) return;
+  $('#notifPanel').hidden = true;
+  $('#bellBtn').setAttribute('aria-expanded', 'false');
+  state.notifs.items = state.notifs.items.map((n) => ({ ...n, read: true }));
+}
+
+// Leva para onde o alerta fala
+function goToNotif(n) {
+  const t = n.target || '';
+  closeNotifs();
+  if (t === 'docker' || t === 'docs') return setFilter(t);
+  if (t.startsWith('link:')) {
+    const l = state.links.find((x) => x.id === Number(t.slice(5)));
+    return l ? setFilter(`cat:${l.category_id}`) : setFilter('all');
+  }
+  if (t.startsWith('plugin:')) {
+    const p = state.plugins.find((x) => x.id === t.slice(7));
+    if (!p) return;
+    return p.page && p.enabled ? setFilter(`plugin:${p.id}`) : openPluginModal(p.id);
+  }
+}
+
+$('#bellBtn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  if ($('#notifPanel').hidden) openNotifs(); else closeNotifs();
+});
+$('#notifClose').addEventListener('click', closeNotifs);
+$('#notifClear').addEventListener('click', async () => {
+  try { await api('/api/notifications', { method: 'DELETE' }); state.notifs = { items: [], unread: 0 }; renderBell(); renderNotifList(); }
+  catch (e) { toast(e.message, 'err'); }
+});
+$('#notifPanel').addEventListener('click', async (e) => {
+  e.stopPropagation();
+  const del = e.target.closest('[data-notif-del]');
+  if (del) {
+    const id = Number(del.dataset.notifDel);
+    try { await api(`/api/notifications/${id}`, { method: 'DELETE' }); } catch (err) { return toast(err.message, 'err'); }
+    state.notifs.items = state.notifs.items.filter((x) => x.id !== id);
+    return renderNotifList();
+  }
+  const go = e.target.closest('[data-notif-go]');
+  if (go) { const n = state.notifs.items.find((x) => x.id === Number(go.dataset.notifGo)); if (n) goToNotif(n); }
+});
+document.addEventListener('click', (e) => { if (!e.target.closest('#notifPanel, #bellBtn')) closeNotifs(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeNotifs(); });
+setInterval(() => { if (!document.hidden) loadNotifications(); }, 15_000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadNotifications(); });
+
+/* ------------------------------------------------------------------ */
 /* Plugins                                                             */
 /* ------------------------------------------------------------------ */
 // O que o Vinco oferece aos plugins (window.Vinco). Um plugin chama Vinco.define(id, { render, bind, changed })
@@ -1902,6 +2015,7 @@ function pluginCtx(p) {
     },
     refreshDocker: async () => { await loadDocker(); render(false); },
     confirm: (opts) => askConfirm(opts),
+    notify: async ({ title, text, level } = {}) => { await api(`/api/notifications/plugin/${encodeURIComponent(p.id)}`, { method: 'POST', body: { title, text, level } }); loadNotifications(); },
     // Só para os plugins que vêm com o Vinco: os de outras pessoas não falam direto com o servidor
     ...(p.builtin ? {
       api: (path, opts) => api(path, opts),
@@ -2039,6 +2153,11 @@ window.addEventListener('message', async (e) => {
     if (type === 'put') { const r = await api(`${base}/${encodeURIComponent(String(payload.id))}`, { method: 'PUT', body: { data: payload.data } }); refreshBadges(); return reply(true, r); }
     if (type === 'remove') { await api(`${base}/${encodeURIComponent(String(payload.id))}`, { method: 'DELETE' }); refreshBadges(); return reply(true, true); }
     if (type === 'order') { await api(base, { method: 'PUT', body: { order: Array.isArray(payload.ids) ? payload.ids.map(String) : [] } }); return reply(true, true); }
+    if (type === 'notify') {
+      await api(`/api/notifications/plugin/${encodeURIComponent(p.id)}`, { method: 'POST', body: { title: payload.title, text: payload.text, level: payload.level } });
+      loadNotifications();
+      return reply(true, true);
+    }
     if (type === 'toast') { toast(`${String(payload.msg || '').slice(0, 200)}`, payload.kind === 'err' ? 'err' : 'ok'); return reply(true, true); }
     if (type === 'confirm') {
       const ok = await askConfirm({ title: String(payload.title || 'Confirmar?').slice(0, 120), text: String(payload.text || '').slice(0, 400), ok: String(payload.ok || 'Confirmar').slice(0, 30), danger: payload.danger !== false });
@@ -2547,6 +2666,7 @@ function handleHash() {
   state.homeFilter = state.filter === 'settings' ? 'all' : state.filter;
   try {
     await Promise.all([loadState(), loadDocker(), loadDocs(), loadProjects(), loadPlugins()]);
+    loadNotifications();
   } catch (e) {
     $('#board').innerHTML = `<div class="card-wrap" style="opacity:1;animation:none"><div class="card"><div class="banner err">${icon('alert')}Servidor indisponível: ${esc(e.message)}</div></div></div>`;
     return;

@@ -12,6 +12,7 @@ O Vinco é um pequeno app web que você roda no seu computador com o Docker. Ele
 - **Os seus containers Docker, detectados automaticamente.** Eles aparecem agrupados por projeto, com o status e as portas clicáveis. Dá também para iniciar, parar e reiniciar containers, e rodar comandos `docker compose` nos seus projetos vendo a saída ao vivo.
 - **A sua documentação em Markdown como uma wiki.** Você aponta uma pasta cheia de `.md` e ela abre ao lado do menu, com árvore de pastas, busca e índice. Vídeos, PDFs, JSON e imagens abrem no mesmo lugar.
 - **Busca por tudo com `Ctrl + K`.**
+- **Um sino de notificações**: avisa quando um site sai do ar, um container para sozinho, aparece um projeto Docker novo, uma pasta de documentação some ou sai uma versão nova do Vinco. O Vinco vigia mesmo com o painel fechado.
 - **Plugins** que você liga e desliga: notas (Post-it), lista de tarefas, atualização com um clique e mais. Dá para instalar plugins de outras pessoas por `.zip`, que rodam isolados, e criar o seu.
 
 Funciona também no celular. E no Linux com GNOME há, como opcionais, um ícone ao lado do relógio e um app com janela própria.
@@ -184,6 +185,26 @@ Clique em **Configurações**, no rodapé do menu da esquerda (no celular, na en
 - **Plugins**: liga e desliga as ferramentas extras e instala plugins por `.zip`. Veja [6. Plugins](#6-plugins).
 
 Clicar numa categoria no menu da esquerda mostra só os links dela, em blocos grandes.
+
+### Notificações (o sino)
+
+O sino, à esquerda da busca, mostra quantos alertas novos chegaram. Clique nele para ver a lista. Clicar num alerta leva ao lugar dele (Docker, Documentação, a categoria do link ou o plugin). Também dá para apagar um alerta ou **Limpar tudo**.
+
+O **Vinco vigia sozinho**, mesmo com o painel fechado: ao abrir, o sino já mostra o que aconteceu enquanto você estava fora.
+
+| Alerta | Quando aparece |
+|---|---|
+| Link fora do ar / voltou ao ar | Um site deixou de responder em **duas verificações seguidas** (a cada 3 minutos), ou voltou. Links `localhost` não entram: só dá para verificá-los com o painel aberto no próprio PC. |
+| Container parou / voltou a rodar / foi removido | Mudou sem você pedir. Quando vários containers do mesmo projeto mudam juntos, vira um alerta só. |
+| Container com problema / se recuperou | O healthcheck ficou `unhealthy`, ou voltou ao normal |
+| Novo projeto Docker | Um projeto compose que o Vinco nunca tinha visto começou a rodar |
+| Pasta de documentação não encontrada / encontrada de novo | A pasta cadastrada sumiu (foi movida, renomeada, o disco saiu…) ou voltou |
+| Nova versão do Vinco | Com o plugin **Vinco Atualização** ligado: ele procura a cada 6 horas e avisa uma vez por versão |
+| Alertas de plugins | Qualquer plugin pode mandar um alerta (até 30 por hora) |
+
+- **O que você faz pelo painel não vira alerta.** Se você parar um container ou subir um projeto pelo Vinco, o sino fica quieto (o aviso rápido no canto da tela já confirma).
+- **Nos primeiros 2 minutos depois de o Vinco ligar, ele só observa.** Ao ligar o computador, os containers sobem aos poucos, e isso não deve virar alerta.
+- O Vinco guarda os 300 alertas mais recentes.
 
 ### Buscar qualquer coisa
 
@@ -359,7 +380,7 @@ O arquivo [public/plugins/vinco-demo.zip](public/plugins/vinco-demo.zip) é um p
 
 ### Criar o seu plugin
 
-Um plugin é uma pasta com um `plugin.json` (nome, versão, ícone e a página) e uma página `index.html` que carrega o SDK do Vinco (`/plugin-sdk.js` e `/plugin-sdk.css`). Pelo SDK, a página guarda e lê os próprios dados, mostra avisos, pede confirmação e acompanha o tema claro ou escuro. Depois é só compactar a pasta num `.zip`.
+Um plugin é uma pasta com um `plugin.json` (nome, versão, ícone e a página) e uma página `index.html` que carrega o SDK do Vinco (`/plugin-sdk.js` e `/plugin-sdk.css`). Pelo SDK, a página guarda e lê os próprios dados, mostra avisos, pede confirmação, **manda alertas para o sino** (`Vinco.notify`) e acompanha o tema claro ou escuro. Depois é só compactar a pasta num `.zip`.
 
 O guia completo, com o formato, o SDK, o visual pronto, os limites e como empacotar, está em **[public/plugins/README.md](public/plugins/README.md)**. O `id` de um plugin não pode começar com `vinco-`: esse começo é reservado aos plugins que vêm com o Vinco.
 

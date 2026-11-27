@@ -572,6 +572,7 @@ function updatePlugin() {
 const jobs = new Map();
 let jobSeq = 0;
 function startJob(dir, file, action, label) {
+  if (action !== 'logs') quietFor(`dir:${dir}`, 15 * 60_000); // enquanto roda; ao terminar, mais 1 min
   const id = String(++jobSeq);
   const job = { id, label, action, dir, status: 'running', output: '', code: null, started: Date.now(), ended: null };
   jobs.set(id, job);
@@ -589,6 +590,7 @@ function startJob(dir, file, action, label) {
   child.on('error', (e) => { append(`\nFalha ao executar docker: ${e.message}\n`); });
   child.on('close', (code) => {
     clearTimeout(timer);
+    if (action !== 'logs') { quiet.set(`dir:${dir}`, Date.now() + 60_000); }
     job.code = code;
     job.status = code === 0 ? 'ok' : 'error';
     job.ended = Date.now();
@@ -1492,6 +1494,29 @@ G fetch --quiet --no-tags "$1" "$2" && G merge --ff-only --quiet FETCH_HEAD`, 's
     return send(res, 202, { detached: await runHelper(st.dir, file, 'build'), from: st.head?.hash, updated: st.behind, extras: st.extras });
   }
 
+  if (p === '/api/notifications' && m === 'GET') {
+    const items = db.prepare('SELECT * FROM notifications ORDER BY id DESC LIMIT 100').all().map((n) => ({ ...n, read: !!n.read }));
+    return send(res, 200, { items, unread: db.prepare('SELECT COUNT(*) AS n FROM notifications WHERE read = 0').get().n });
+  }
+  if (p === '/api/notifications/read' && m === 'POST') {
+    db.exec('UPDATE notifications SET read = 1 WHERE read = 0');
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/notifications' && m === 'DELETE') {
+    db.exec('DELETE FROM notifications');
+    return send(res, 200, { ok: true });
+  }
+  if ((mm = p.match(/^\/api\/notifications\/(\d+)$/)) && m === 'DELETE') {
+    db.prepare('DELETE FROM notifications WHERE id = ?').run(Number(mm[1]));
+    return send(res, 200, { ok: true });
+  }
+  // Alerta de um plugin ligado (o painel repassa os pedidos das páginas de plugin)
+  if ((mm = p.match(/^\/api\/notifications\/plugin\/([a-z0-9-]+)$/)) && m === 'POST') {
+    if (!pluginOn(mm[1])) return send(res, 403, { error: 'Plugin desligado' });
+    pluginNotify(mm[1], await readJson(req));
+    return send(res, 201, { ok: true });
+  }
+
   if (p === '/api/backup' && m === 'GET') {
     const prefs = { theme: str(url.searchParams.get('theme'), 10), filter: str(url.searchParams.get('filter'), 40) };
     const day = new Date().toISOString().slice(0, 10);
@@ -1571,6 +1596,9 @@ G fetch --quiet --no-tags "$1" "$2" && G merge --ff-only --quiet FETCH_HEAD`, 's
     const target = list.find((c) => c.Id.startsWith(mm[1]));
     if (!target) return send(res, 404, { error: 'Container não encontrado' });
     if (selfId && target.Id.startsWith(selfId) && selfMode() !== 'full') return send(res, 400, { error: 'O painel não pode controlar a si mesmo (ative o modo completo no plugin Vinco Docker)' });
+    // Ação pedida pelo painel: o sino não avisa dessa mudança
+    quietFor(`id:${target.Id.slice(0, 12)}`, 120_000);
+    if (target.Labels?.['com.docker.compose.project.working_dir']) quietFor(`dir:${target.Labels['com.docker.compose.project.working_dir']}`, 120_000);
     await dockerRequest('POST', `/containers/${target.Id}/${mm[2]}`, 30000);
     return send(res, 200, { ok: true });
   }
@@ -1723,6 +1751,183 @@ const server = http.createServer(async (req, res) => {
     return send(res, 400, { error: e.message });
   }
 });
+
+/* ------------------------------------------------------------------ */
+/* Central de notificações (o sino)                                    */
+/* ------------------------------------------------------------------ */
+// O servidor vigia sozinho, mesmo com o painel fechado, e guarda os alertas no banco.
+// Só mudanças que o usuário não pediu viram alerta: o que ele faz pelo painel fica em silêncio.
+db.exec(`CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  level TEXT NOT NULL,                       -- err | warn | ok | info
+  title TEXT NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  target TEXT NOT NULL DEFAULT '',           -- para onde o clique leva: docker | docs | link:ID | plugin:ID
+  source TEXT NOT NULL DEFAULT 'vinco',      -- vinco ou o id do plugin
+  read INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+)`);
+db.exec('CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+const kvGet = (k, fallback) => {
+  try { const r = db.prepare('SELECT value FROM kv WHERE key = ?').get(k); return r ? JSON.parse(r.value) : fallback; } catch { return fallback; }
+};
+const kvSet = (k, v) => db.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, JSON.stringify(v));
+
+const LEVELS = new Set(['err', 'warn', 'ok', 'info']);
+function notify({ level = 'info', title, text = '', target = '', source = 'vinco' }) {
+  db.prepare('INSERT INTO notifications (level, title, text, target, source) VALUES (?, ?, ?, ?, ?)')
+    .run(LEVELS.has(level) ? level : 'info', str(title, 160), str(text, 400), str(target, 300), str(source, 60));
+  db.exec('DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY id DESC LIMIT 300)');
+}
+
+// Silêncio depois das ações feitas pelo painel (chaves: "id:<container>" e "dir:<pasta do projeto>")
+const quiet = new Map();
+function quietFor(key, ms) { quiet.set(key, Math.max(quiet.get(key) || 0, Date.now() + ms)); }
+const isQuiet = (...keys) => keys.some((k) => k && (quiet.get(k) || 0) > Date.now());
+
+// Nos primeiros minutos o Vinco só observa: ao ligar o PC, os containers sobem aos poucos
+const STARTED = Date.now();
+const GRACE_MS = Number(process.env.VINCO_NOTIFY_GRACE_MS || 120_000);
+const warm = () => Date.now() - STARTED > GRACE_MS;
+const mon = { docker: null, links: new Map(), sources: new Map(), busyLinks: false, busyUpdate: false, lastUpdate: 0 };
+
+const cLabel = (c) => c.alias || (c.project && c.service ? c.service : c.name);
+const pLabel = (c) => c.projectLabel || q.projects.all().find((p) => p.path === c.workdir)?.name || c.project;
+
+async function watchDocker() {
+  if (!warm()) return;
+  let d;
+  try { d = await dockerOverview(); } catch { return; }
+  if (!d.available) return;
+  const now = new Map(d.containers.filter((c) => !c.self).map((c) => [c.id, c]));
+  const running = new Set([...now.values()].filter((c) => c.project && c.state === 'running').map((c) => c.project));
+
+  // Projetos novos: o primeiro uso do Vinco só aprende quais já existem
+  const stored = kvGet('known_projects', null);
+  const known = new Set(stored || []);
+  for (const proj of running) {
+    if (known.has(proj)) continue;
+    known.add(proj);
+    if (stored === null) continue;
+    const sample = [...now.values()].find((c) => c.project === proj);
+    if (isQuiet(sample && `dir:${sample.workdir}`)) continue;
+    const n = [...now.values()].filter((c) => c.project === proj && c.state === 'running').length;
+    notify({ level: 'info', title: `Novo projeto Docker: ${pLabel(sample)}`, text: `${n} ${n === 1 ? 'container rodando' : 'containers rodando'}`, target: 'docker' });
+  }
+  if (stored === null || known.size !== (stored || []).length) kvSet('known_projects', [...known]);
+
+  const prev = mon.docker;
+  mon.docker = now;
+  if (!prev) return;
+
+  // Mudanças de cada container, agrupadas por projeto quando vários mudam juntos
+  const events = new Map(); // "projeto|tipo" -> [containers]
+  const add = (kind, c) => {
+    if (isQuiet(`id:${c.id}`, c.workdir && `dir:${c.workdir}`)) return;
+    const k = `${c.project || c.id}|${kind}`;
+    if (!events.has(k)) events.set(k, []);
+    events.get(k).push(c);
+  };
+  for (const [id, p] of prev) {
+    const c = now.get(id);
+    if (!c) { if (p.state === 'running') add('removed', p); continue; }
+    if (p.state === 'running' && c.state !== 'running') add('stopped', c);
+    else if (p.state !== 'running' && c.state === 'running') add('started', c);
+    if (c.health === 'unhealthy' && p.health !== 'unhealthy') add('unhealthy', c);
+    else if (p.health === 'unhealthy' && c.health === 'healthy') add('healthy', c);
+  }
+  const words = {
+    stopped: ['err', 'parou', 'pararam'], removed: ['warn', 'foi removido', 'foram removidos'],
+    started: ['ok', 'voltou a rodar', 'voltaram a rodar'], unhealthy: ['err', 'está com problema (unhealthy)', 'estão com problema (unhealthy)'],
+    healthy: ['ok', 'se recuperou', 'se recuperaram'],
+  };
+  for (const [k, list] of events) {
+    const [level, one, many] = words[k.split('|').pop()];
+    const c = list[0];
+    if (list.length > 1 && c.project) {
+      notify({ level, title: `${pLabel(c)}: ${list.length} containers ${many}`, text: list.map(cLabel).join(', '), target: 'docker' });
+    } else {
+      for (const x of list) notify({ level, title: `${cLabel(x)} ${one}`, text: [x.project && pLabel(x), x.status].filter(Boolean).join(' · '), target: 'docker' });
+    }
+  }
+}
+
+async function watchLinks() {
+  if (mon.busyLinks) return;
+  mon.busyLinks = true;
+  try {
+    const links = q.links.all().filter((l) => /^https?:\/\//i.test(l.url) && !isLocalUrl(l.url));
+    const byUrl = new Map();
+    links.forEach((l) => { if (!byUrl.has(l.url)) byUrl.set(l.url, l); });
+    for (const [u, l] of byUrl) {
+      const r = await checkUrl(u, true);
+      const st = mon.links.get(u) || { ok: null, bad: 0 };
+      if (r.ok) {
+        if (st.ok === false && warm()) notify({ level: 'ok', title: `${l.name} voltou ao ar`, text: hostOnly(u), target: `link:${l.id}` });
+        st.ok = true;
+        st.bad = 0;
+      } else if (++st.bad === 2 && st.ok !== false) {
+        // Duas verificações seguidas falhando: não alarma por uma oscilação
+        if (st.ok === true && warm()) notify({ level: 'err', title: `${l.name} está fora do ar`, text: `${hostOnly(u)} · ${r.code ? `HTTP ${r.code}` : (r.error || 'sem resposta')}`, target: `link:${l.id}` });
+        st.ok = false;
+      }
+      mon.links.set(u, st);
+    }
+    for (const u of mon.links.keys()) if (!byUrl.has(u)) mon.links.delete(u);
+  } finally { mon.busyLinks = false; }
+}
+const hostOnly = (u) => { try { return new URL(u).host; } catch { return u; } };
+
+function watchSources() {
+  for (const src of q.sources.all()) {
+    const ok = fs.existsSync(src.path);
+    const was = mon.sources.get(src.id);
+    if (was !== undefined && was !== ok && warm()) {
+      notify(ok
+        ? { level: 'ok', title: `Pasta de documentação "${src.name}" encontrada de novo`, text: src.path, target: 'docs' }
+        : { level: 'warn', title: `Pasta de documentação "${src.name}" não encontrada`, text: src.path, target: 'docs' });
+    }
+    mon.sources.set(src.id, ok);
+  }
+}
+
+// Plugin Vinco Atualização: procura versão nova a cada 6 horas e avisa uma vez por versão
+async function watchUpdate() {
+  const plug = updatePlugin();
+  if (!plug || mon.busyUpdate || !warm() || Date.now() - mon.lastUpdate < 6 * 3600_000) return;
+  mon.busyUpdate = true;
+  mon.lastUpdate = Date.now();
+  try {
+    const st = await updateStatus(str(plug.settings.branch, 100) || 'main', true);
+    const newest = st.commits?.[0];
+    if (st.behind > 0 && newest && kvGet('update_notified', '') !== newest.hash) {
+      kvSet('update_notified', newest.hash);
+      notify({ level: 'info', title: 'Nova versão do Vinco pronta para instalar', text: `${st.behind} ${st.behind === 1 ? 'novidade' : 'novidades'}: ${newest.subject}`, target: 'plugin:vinco-update', source: 'vinco-update' });
+    }
+  } catch { /* sem internet, repositório privado…: tenta de novo depois */ } finally { mon.busyUpdate = false; }
+}
+
+let tick = 0;
+setInterval(() => {
+  tick++;
+  watchDocker().catch(() => {});
+  if (tick % 4 === 0) { try { watchSources(); } catch { /* ignore */ } }
+  if (tick % 12 === 1) watchLinks().catch(() => {});
+  watchUpdate().catch(() => {});
+}, Number(process.env.VINCO_NOTIFY_TICK_MS || 15_000));
+setTimeout(() => { try { watchSources(); } catch { /* ignore */ } }, 5_000);
+
+// Alertas mandados por plugins: até 30 por hora cada um
+const pluginNotes = new Map();
+function pluginNotify(pluginId, b) {
+  const hour = Math.floor(Date.now() / 3600_000);
+  const k = `${pluginId}|${hour}`;
+  const n = (pluginNotes.get(k) || 0) + 1;
+  if (n > 30) throw new Error('Limite de 30 alertas por hora para este plugin');
+  pluginNotes.set(k, n);
+  if (!str(b.title, 160)) throw new Error('O alerta precisa de um título');
+  notify({ level: LEVELS.has(b.level) ? b.level : 'info', title: b.title, text: b.text, target: `plugin:${pluginId}`, source: pluginId });
+}
 
 server.listen(PORT, () => {
   console.log(`Vinco em http://0.0.0.0:${PORT}  (docker control: ${DOCKER_CONTROL ? 'on' : 'off'})`);

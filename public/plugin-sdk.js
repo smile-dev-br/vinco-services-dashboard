@@ -12,6 +12,7 @@
 //   await notas.order([ids…])        → salva a ordem
 //   await Vinco.toast('Salvo')       aviso no canto da tela ('err' como 2º argumento para erro)
 //   await Vinco.confirm({ title, text, ok, danger })  → true | false
+//   await Vinco.notify({ title, text, level })  alerta no sino do Vinco (level: info | ok | warn | err; até 30 por hora)
 //   Vinco.onTheme(tema => …)         o tema do painel mudou (o SDK já aplica sozinho)
 //   Vinco.newId()                    id novo para um item
 (() => {
@@ -65,6 +66,7 @@
     },
     toast: (msg, kind) => call('toast', { msg: String(msg), kind }),
     confirm: (opts) => call('confirm', opts || {}),
+    notify: (opts) => call('notify', opts || {}),
     onTheme(fn) { themeFns.push(fn); },
     newId,
   });
