@@ -13,7 +13,7 @@ Vinco is a small web app you run on your own computer with Docker. It gives you 
 - **Read your Markdown documentation as a wiki.** Point it at a folder full of `.md` files and it opens beside the menu, with a folder tree, search and a table of contents. Videos, PDFs, JSON and images open in the same place.
 - **Find anything with `Ctrl + K`.**
 - **A notification bell**: tells you when a site goes down, a container stops by itself, a new Docker project shows up, a documentation folder disappears or a new Vinco version is out. Vinco keeps watching even with the panel closed.
-- **Add plugins** you switch on and off: notes (Post-it), a task list, one-click updates and more. You can install plugins made by other people from a `.zip` (they run isolated) and build your own.
+- **Add plugins** you switch on and off: notes (Post-it), a Kanban task board, one-click updates and more. You can install plugins made by other people from a `.zip` (they run isolated) and build your own.
 
 It works on a phone too. And on Linux with GNOME there is an optional icon next to the clock and a desktop app with its own window.
 
@@ -377,7 +377,7 @@ Plugins add tools to Vinco, like browser extensions.
 | Plugin | What it does | Where it shows up |
 |---|---|---|
 | [Vinco Post-it](public/plugins/vinco-post-it/README.md) | Quick, colored notes. They save by themselves, with search, five colors and drag-to-reorder. | **Post-it** menu item under Favorites, with the number of notes |
-| [Vinco Tarefas](public/plugins/vinco-tarefas/README.md) | A simple task list: complete, reopen, edit by clicking the text, drag to reorder, clear completed ones. | **Tarefas** (tasks) menu item under Favorites, with the number of open tasks |
+| [Vinco Tarefas](public/plugins/vinco-tarefas/README.md) | A Kanban board: everything lands in TO-DO, you create your own columns (e.g. In progress) and Done shows up on its own. Markdown text (formatted on the card, clickable links), drag between columns. | **Tarefas** (tasks) menu item under Favorites, with the number of open tasks |
 | [Vinco Atualização](public/plugins/vinco-update/README.md) | Shows the installed version, looks for a new one on GitHub and updates with one click. The panel goes down for a few seconds and comes back by itself. | In the plugin's dialog |
 | [Vinco Docker](public/plugins/vinco-docker/README.md) | Shows Vinco's own project in the Docker list (hidden by default), in **Simplificado** mode (view logs and rename) or **Completo** mode (every action). | In the Docker list |
 
@@ -403,7 +403,7 @@ Notes and tasks are stored in Vinco and included in the `.vinco` backup (Configu
 
 ### Build your own plugin
 
-A plugin is a folder with a `plugin.json` (name, version, icon and page) and an `index.html` page that loads Vinco's SDK (`/plugin-sdk.js` and `/plugin-sdk.css`). Through the SDK, the page stores and reads its own data, shows notices, asks for confirmation, **sends alerts to the bell** (`Vinco.notify`) and follows the light or dark theme. Then zip the folder.
+A plugin is a folder with a `plugin.json` (name, version, icon and page) and an `index.html` page that loads Vinco's SDK (`/plugin-sdk.js` and `/plugin-sdk.css`). Through the SDK, the page stores and reads its own data, shows notices, asks for confirmation, **sends alerts to the bell** (`Vinco.notify`), opens links (`Vinco.open`) and follows the light or dark theme. Then zip the folder.
 
 The full guide (format, SDK, ready-made styles, limits and packaging) is in **[public/plugins/README.md](public/plugins/README.md)** (in Portuguese). A plugin `id` can't start with `vinco-`: that prefix is reserved for the plugins shipped with Vinco.
 

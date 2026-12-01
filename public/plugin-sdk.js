@@ -13,6 +13,7 @@
 //   await Vinco.toast('Salvo')       aviso no canto da tela ('err' como 2º argumento para erro)
 //   await Vinco.confirm({ title, text, ok, danger })  → true | false
 //   await Vinco.notify({ title, text, level })  alerta no sino do Vinco (level: info | ok | warn | err; até 30 por hora)
+//   await Vinco.open(url)            abre um endereço http/https numa aba nova (a página isolada não consegue sozinha)
 //   Vinco.onTheme(tema => …)         o tema do painel mudou (o SDK já aplica sozinho)
 //   Vinco.newId()                    id novo para um item
 (() => {
@@ -67,6 +68,7 @@
     toast: (msg, kind) => call('toast', { msg: String(msg), kind }),
     confirm: (opts) => call('confirm', opts || {}),
     notify: (opts) => call('notify', opts || {}),
+    open: (url) => call('open', { url: String(url) }),
     onTheme(fn) { themeFns.push(fn); },
     newId,
   });

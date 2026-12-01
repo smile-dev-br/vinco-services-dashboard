@@ -13,7 +13,7 @@ O Vinco é um pequeno app web que você roda no seu computador com o Docker. Ele
 - **A sua documentação em Markdown como uma wiki.** Você aponta uma pasta cheia de `.md` e ela abre ao lado do menu, com árvore de pastas, busca e índice. Vídeos, PDFs, JSON e imagens abrem no mesmo lugar.
 - **Busca por tudo com `Ctrl + K`.**
 - **Um sino de notificações**: avisa quando um site sai do ar, um container para sozinho, aparece um projeto Docker novo, uma pasta de documentação some ou sai uma versão nova do Vinco. O Vinco vigia mesmo com o painel fechado.
-- **Plugins** que você liga e desliga: notas (Post-it), lista de tarefas, atualização com um clique e mais. Dá para instalar plugins de outras pessoas por `.zip`, que rodam isolados, e criar o seu.
+- **Plugins** que você liga e desliga: notas (Post-it), quadro Kanban de tarefas, atualização com um clique e mais. Dá para instalar plugins de outras pessoas por `.zip`, que rodam isolados, e criar o seu.
 
 Funciona também no celular. E no Linux com GNOME há, como opcionais, um ícone ao lado do relógio e um app com janela própria.
 
@@ -354,7 +354,7 @@ Plugins acrescentam ferramentas ao Vinco, como as extensões de um navegador.
 | Plugin | O que faz | Onde aparece |
 |---|---|---|
 | [Vinco Post-it](public/plugins/vinco-post-it/README.md) | Notas rápidas e coloridas. Salvam sozinhas, têm busca, cinco cores e ordem por arrastar. | Item **Post-it** no menu, abaixo de Favoritos, com o número de notas |
-| [Vinco Tarefas](public/plugins/vinco-tarefas/README.md) | Lista simples de tarefas: concluir, reabrir, editar clicando no texto, ordenar arrastando e limpar as concluídas. | Item **Tarefas** no menu, abaixo de Favoritos, com o número de abertas |
+| [Vinco Tarefas](public/plugins/vinco-tarefas/README.md) | Quadro Kanban: tudo entra em TO-DO, você cria as suas colunas (ex: Em execução) e o Concluído aparece sozinho. Texto em Markdown (formatado no cartão, links clicáveis), arrastar entre colunas. | Item **Tarefas** no menu, abaixo de Favoritos, com o número de abertas |
 | [Vinco Atualização](public/plugins/vinco-update/README.md) | Mostra a versão instalada, procura uma nova no GitHub e atualiza com um clique. O painel sai do ar por alguns segundos e volta sozinho. | No modal do plugin |
 | [Vinco Docker](public/plugins/vinco-docker/README.md) | Mostra o projeto do próprio Vinco na lista do Docker (que fica escondido por padrão), no modo **Simplificado** (ver logs e renomear) ou **Completo** (todas as ações). | Na lista do Docker |
 
@@ -380,7 +380,7 @@ O arquivo [public/plugins/vinco-demo.zip](public/plugins/vinco-demo.zip) é um p
 
 ### Criar o seu plugin
 
-Um plugin é uma pasta com um `plugin.json` (nome, versão, ícone e a página) e uma página `index.html` que carrega o SDK do Vinco (`/plugin-sdk.js` e `/plugin-sdk.css`). Pelo SDK, a página guarda e lê os próprios dados, mostra avisos, pede confirmação, **manda alertas para o sino** (`Vinco.notify`) e acompanha o tema claro ou escuro. Depois é só compactar a pasta num `.zip`.
+Um plugin é uma pasta com um `plugin.json` (nome, versão, ícone e a página) e uma página `index.html` que carrega o SDK do Vinco (`/plugin-sdk.js` e `/plugin-sdk.css`). Pelo SDK, a página guarda e lê os próprios dados, mostra avisos, pede confirmação, **manda alertas para o sino** (`Vinco.notify`), abre links (`Vinco.open`) e acompanha o tema claro ou escuro. Depois é só compactar a pasta num `.zip`.
 
 O guia completo, com o formato, o SDK, o visual pronto, os limites e como empacotar, está em **[public/plugins/README.md](public/plugins/README.md)**. O `id` de um plugin não pode começar com `vinco-`: esse começo é reservado aos plugins que vêm com o Vinco.
 

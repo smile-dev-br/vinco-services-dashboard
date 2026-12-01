@@ -13,7 +13,7 @@ Plugins acrescentam ferramentas ao Vinco sem mexer no código dele, como as exte
 | Plugin | O que faz |
 |---|---|
 | [Vinco Post-it](vinco-post-it/README.md) | Notas rápidas e coloridas, num item do menu abaixo de Favoritos |
-| [Vinco Tarefas](vinco-tarefas/README.md) | Lista simples de tarefas, num item do menu abaixo de Favoritos |
+| [Vinco Tarefas](vinco-tarefas/README.md) | Quadro Kanban de tarefas (TO-DO, colunas suas e Concluído), num item do menu abaixo de Favoritos |
 | [Vinco Docker](vinco-docker/README.md) | Mostra o projeto do próprio Vinco na lista do Docker, no modo simplificado ou completo |
 | [Vinco Atualização](vinco-update/README.md) | Procura uma versão nova do Vinco no GitHub e atualiza com um clique |
 
@@ -129,10 +129,13 @@ document.getElementById('novo').addEventListener('click', async () => {
 | `await Vinco.toast(texto, 'err')` | Aviso rápido no canto da tela do Vinco (`'err'` para erro) |
 | `await Vinco.confirm({ title, text, ok, danger })` | Pede confirmação no modal do Vinco. Devolve `true` ou `false`. |
 | `await Vinco.notify({ title, text, level })` | Manda um alerta para o sino do Vinco. `level`: `info`, `ok`, `warn` ou `err`. Até 30 por hora. Clicar no alerta abre a página do plugin. |
+| `await Vinco.open(url)` | Abre um endereço `http`/`https` numa aba nova. A página isolada não consegue abrir links sozinha: use isto no clique. |
 | `Vinco.onTheme(fn)` | Avisa quando o tema do Vinco muda. O SDK já aplica o tema sozinho. |
 | `Vinco.newId()` | Gera um id novo para um item |
 
 Tudo que guarda dados devolve uma Promise e falha com uma mensagem se algo der errado. Use `try/catch` e mostre o erro com `Vinco.toast(…, 'err')`.
+
+**Markdown**: a página também pode carregar `<script src="/markdown.js"></script>`, o mesmo renderizador da Documentação, e usar `renderMarkdown(texto)`. Ele escapa todo HTML do texto, então o resultado pode ir para `innerHTML`. Links abrem com `Vinco.open` (veja o [Vinco Tarefas](vinco-tarefas/tarefas.js)).
 
 ### O visual (`/plugin-sdk.css`)
 

@@ -2158,6 +2158,13 @@ window.addEventListener('message', async (e) => {
       loadNotifications();
       return reply(true, true);
     }
+    if (type === 'open') {
+      let u;
+      try { u = new URL(String(payload.url || '')); } catch { return reply(false, null, 'Endereço inválido'); }
+      if (!/^https?:$/.test(u.protocol)) return reply(false, null, 'Só endereços http e https');
+      window.open(u.href, '_blank', 'noopener');
+      return reply(true, true);
+    }
     if (type === 'toast') { toast(`${String(payload.msg || '').slice(0, 200)}`, payload.kind === 'err' ? 'err' : 'ok'); return reply(true, true); }
     if (type === 'confirm') {
       const ok = await askConfirm({ title: String(payload.title || 'Confirmar?').slice(0, 120), text: String(payload.text || '').slice(0, 400), ok: String(payload.ok || 'Confirmar').slice(0, 30), danger: payload.danger !== false });

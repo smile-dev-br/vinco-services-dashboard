@@ -8,25 +8,18 @@
   <link rel="stylesheet" href="tarefas.css">
 </head>
 <body>
-  <main class="v-card quadro">
-    <form class="nova" id="nova" autocomplete="off">
-      <input class="v-input" id="texto" maxlength="300" placeholder="Adicionar tarefa…" aria-label="Nova tarefa">
-      <button type="submit" class="v-btn v-btn-primary">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Adicionar
-      </button>
-    </form>
+  <form class="nova" id="nova" autocomplete="off">
+    <input class="v-input campo" id="texto" maxlength="20000" placeholder="Adicionar tarefa…" aria-label="Nova tarefa">
+    <button type="submit" class="v-btn v-btn-primary">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Adicionar
+    </button>
+  </form>
+  <p class="dica v-subtle" id="dica" hidden>Texto longo em Markdown: <b>Enter</b> quebra a linha, <b>Ctrl+Enter</b> adiciona.</p>
 
-    <p class="resumo v-subtle" id="resumo"></p>
-    <ul class="lista" id="abertas" aria-label="Tarefas abertas"></ul>
-    <p class="v-empty" id="vazio" hidden>Nenhuma tarefa aberta.</p>
+  <div class="quadro" id="quadro" aria-label="Quadro de tarefas"></div>
 
-    <details class="feitas" id="blocoFeitas" hidden>
-      <summary><span id="tituloFeitas">Concluídas</span></summary>
-      <ul class="lista" id="feitas" aria-label="Tarefas concluídas"></ul>
-      <button type="button" class="v-btn v-btn-danger" id="limpar">Limpar concluídas</button>
-    </details>
-  </main>
   <script src="/plugin-sdk.js"></script>
+  <script src="/markdown.js"></script>
   <script src="tarefas.js"></script>
 </body>
 </html>

@@ -1,8 +1,8 @@
 {
   "id": "vinco-tarefas",
   "name": "Vinco Tarefas",
-  "version": "1.0.0",
-  "description": "Lista simples de tarefas, num item do menu logo abaixo de Favoritos. Marque, reordene e limpe as concluídas.",
+  "version": "2.1.0",
+  "description": "Quadro Kanban de tarefas, num item do menu logo abaixo de Favoritos. Tudo entra em TO-DO; crie as suas colunas; o Concluído aparece sozinho.",
   "author": "Vinco",
   "icon": "checklist",
   "page": { "file": "index.html", "title": "Tarefas", "icon": "checklist", "badge": "abertas" }
