@@ -122,8 +122,8 @@ function linkHealth(link) {
   return { cls: 'err', title: h.code ? `HTTP ${h.code}` : `Sem resposta (${h.error || 'offline'})` };
 }
 
-function copy(text) {
-  const done = () => toast('Endereço copiado');
+function copy(text, msg = 'Endereço copiado') {
+  const done = () => toast(msg);
   if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
   fallbackCopy(text, done);
 }
@@ -662,6 +662,24 @@ function dockerCards() {
       ${list.length ? `<ul class="rows">${list.map(containerRow).join('')}</ul>` : ''}
     </div>`;
   });
+  // O que você tirou da lista fica aqui embaixo, para poder voltar
+  if (d.hidden?.length) {
+    cards.push(`<div class="card">
+      <div class="card-head">
+        <span class="card-icon" style="${tileStyle('fold')}">${icon('x')}</span>
+        <div class="card-title"><h2>Fora da lista</h2><p>${d.hidden.length === 1 ? '1 item escondido' : `${d.hidden.length} itens escondidos`}</p></div>
+      </div>
+      <p class="notice">Continuam parados no Docker, sem nada apagado. Se subirem de novo, voltam sozinhos.</p>
+      <ul class="rows">${d.hidden.map((h) => `<li class="row">
+        <span class="dot idle"></span>
+        <div class="row-main"><span class="row-text">
+          <span class="row-name"><span>${esc(h.title)}</span></span>
+          <span class="row-sub mono">${h.total === 1 ? '1 container parado' : `${h.total} containers parados`}</span>
+        </span></div>
+        <button type="button" class="btn btn-ghost" data-unhide="${esc(h.key)}">Mostrar</button>
+      </li>`).join('')}</ul>
+    </div>`);
+  }
   if (!cards.length && !d.compose) return [emptyCard('box', 'Nenhum container', 'Suba um projeto com docker compose e ele aparece aqui.')];
   if (d.compose) {
     cards.push(`<button type="button" class="add-card" data-action="add-project">${icon('plus')}Adicionar projeto Docker<small>escolha uma pasta com docker-compose.yml</small></button>`);
@@ -695,8 +713,9 @@ function openMenu(anchor, title, items) {
   const menu = $('#menu');
   menu.innerHTML = (title ? `<div class="menu-title">${esc(title)}</div>` : '') + items.map((it, i) => {
     if (it === '-') return '<hr>';
-    if (it.href) return `<a role="menuitem" ${linkAttrs(it.href)} data-i="${i}">${icon(it.icon)}${esc(it.label)}</a>`;
-    return `<button type="button" role="menuitem" class="${it.danger ? 'danger' : ''}" data-i="${i}">${icon(it.icon)}${esc(it.label)}</button>`;
+    const label = `<span class="menu-label">${esc(it.label)}</span>`;
+    if (it.href) return `<a role="menuitem" ${linkAttrs(it.href)} data-i="${i}">${icon(it.icon)}${label}</a>`;
+    return `<button type="button" role="menuitem" class="${it.danger ? 'danger' : ''}" data-i="${i}">${icon(it.icon)}${label}</button>`;
   }).join('');
   menu.hidden = false;
   menu._items = items;
@@ -729,6 +748,9 @@ function closeMenu() {
 $('#menu').addEventListener('click', (e) => {
   const el = e.target.closest('[data-i]');
   if (!el) return;
+  // O clique para aqui: lá embaixo, o documento fecha qualquer menu aberto, e tem item
+  // que abre outro menu (as pastas e volumes), que sumiria assim que aparecesse.
+  e.stopPropagation();
   const item = $('#menu')._items[Number(el.dataset.i)];
   closeMenu();
   if (item.run) item.run();
@@ -806,8 +828,20 @@ function containerMenu(anchor, id) {
       items.push({ icon: 'play', label: 'Iniciar', run: () => dockerAction(c, 'start') });
     }
   }
+  if (c.state === 'running' && state.docker?.control && (!c.self || state.docker.selfMode === 'full')) {
+    if (items.length && items[items.length - 1] !== '-') items.push('-');
+    items.push({ icon: 'terminal', label: 'Abrir terminal…', run: () => openTerminal(c) });
+  }
+  if (items.length && items[items.length - 1] !== '-') items.push('-');
+  // O painel não abre a pasta: só entrega o caminho do host para colar onde o usuário quiser
+  if (c.workdir) items.push({ icon: 'folder', label: 'Copiar pasta do projeto', run: () => copy(c.workdir, 'Pasta copiada') });
+  if (c.mounts?.length) items.push({ icon: 'database', label: `Pastas e volumes (${c.mounts.length})…`, run: () => mountsMenu(anchor, containerLabel(c), [c]) });
   if (items.length && items[items.length - 1] !== '-') items.push('-');
   items.push({ icon: 'edit', label: 'Renomear…', run: () => openNamesModal(c.project ? { project: c.project, dir: c.workdir } : { container: c }) });
+  // Container avulso parado: sai da lista pelo próprio menu dele (nos de projeto, quem tira é o projeto)
+  if (!c.project && c.state !== 'running' && !c.self) {
+    items.push({ icon: 'x', label: 'Remover do painel', run: () => removeFromPanel({ container: c.name, title: containerLabel(c) }) });
+  }
   openMenu(anchor, `${containerLabel(c)} · ${c.status}`, items);
 }
 
@@ -822,8 +856,43 @@ function projectMenu(anchor, project) {
     if (running.length) items.push({ icon: 'stop', label: 'Parar todos', danger: true, run: () => bulkDocker(running, 'stop', project) });
     if (items.length) items.push('-');
   }
+  if (list.some((c) => c.mounts?.length)) {
+    items.push({ icon: 'database', label: `Pastas e volumes (${mountList(list).length})…`, run: () => mountsMenu(anchor, projectTitle(project), list) });
+  }
   items.push({ icon: 'edit', label: 'Renomear…', run: () => openNamesModal({ project }) });
+  if (!running.length) {
+    items.push({ icon: 'x', label: 'Remover do painel', run: () => removeFromPanel({ project, title: projectTitle(project) }) });
+  }
   openMenu(anchor, projectTitle(project), items);
+}
+
+// Pastas (bind) e volumes nomeados de um ou mais containers, sem repetir o mesmo caminho
+function mountList(containers) {
+  const seen = new Map();
+  for (const c of containers) {
+    for (const m of c.mounts || []) {
+      if (!seen.has(m.source)) seen.set(m.source, m);
+    }
+  }
+  return [...seen.values()].sort((a, b) => (a.type === b.type ? a.dest.localeCompare(b.dest, 'pt-BR') : a.type === 'bind' ? -1 : 1));
+}
+
+// Só mostra e copia o caminho no host: o painel nunca abre a pasta nem mexe no conteúdo
+function mountsMenu(anchor, title, containers) {
+  const list = mountList(containers);
+  if (!list.length) return toast('Esse projeto não tem pastas nem volumes', 'err');
+  const items = list.map((m) => ({
+    icon: m.type === 'bind' ? 'folder' : 'database',
+    label: `${m.name || m.source.split('/').filter(Boolean).pop() || m.source} · ${m.dest}${m.rw ? '' : ' (só leitura)'}`,
+    run: () => copy(m.source, m.type === 'bind' ? 'Pasta copiada' : 'Caminho do volume copiado'),
+  }));
+  items.push('-');
+  items.push({
+    icon: 'copy',
+    label: 'Copiar a lista toda',
+    run: () => copy(list.map((m) => `${m.dest}\t${m.source}`).join('\n'), 'Lista copiada'),
+  });
+  openMenu(anchor, `${title} · pastas e volumes`, items);
 }
 
 function docMenu(anchor, abs) {
@@ -959,7 +1028,8 @@ async function bulkDocker(list, action, project) {
 /* ------------------------------------------------------------------ */
 const COMPOSE_LABELS = {
   up: 'Subir', build: 'Subir com build', restart: 'Reiniciar', stop: 'Parar',
-  down: 'Derrubar (down)', pull: 'Atualizar imagens', logs: 'Ver logs',
+  down: 'Derrubar (down)', downv: 'Derrubar e apagar volumes (down -v)',
+  pull: 'Atualizar imagens', logs: 'Ver logs',
 };
 
 function composeMenu(anchor, dir) {
@@ -973,7 +1043,10 @@ function composeMenu(anchor, dir) {
     // O painel não se desliga por ele mesmo: só leitura e nomes (modo completo: plugin Vinco Docker)
     items.push({ icon: 'terminal', label: COMPOSE_LABELS.logs, run: run('logs') });
     items.push({ icon: 'edit', label: 'Renomear…', run: () => openNamesModal({ dir }) });
-    items.push({ icon: 'copy', label: 'Copiar caminho', run: () => copy(dir) });
+    items.push({ icon: 'folder', label: 'Copiar pasta do projeto', run: () => copy(dir, 'Pasta copiada') });
+    if (list.some((c) => c.mounts?.length)) {
+      items.push({ icon: 'database', label: `Pastas e volumes (${mountList(list).length})…`, run: () => mountsMenu(anchor, title, list) });
+    }
     return openMenu(anchor, `${title} · este painel`, items);
   }
   if (!running) items.push({ icon: 'play', label: COMPOSE_LABELS.up, run: run('up') });
@@ -985,11 +1058,21 @@ function composeMenu(anchor, dir) {
   items.push({ icon: 'cloud', label: COMPOSE_LABELS.pull, run: run('pull') });
   if (list.length) items.push({ icon: 'terminal', label: COMPOSE_LABELS.logs, run: run('logs') });
   if (list.length) items.push({ icon: 'trash', label: COMPOSE_LABELS.down, danger: true, run: run('down') });
+  // Recomeçar do zero: derruba e apaga os volumes nomeados (bancos, uploads, caches do projeto)
+  items.push({ icon: 'trash', label: COMPOSE_LABELS.downv, danger: true, run: run('downv') });
   items.push('-');
   items.push({ icon: 'edit', label: 'Renomear…', run: () => openNamesModal({ dir }) });
-  items.push({ icon: 'copy', label: 'Copiar caminho', run: () => copy(dir) });
-  if (reg) items.push({ icon: 'x', label: 'Remover do painel', run: () => removeProject(reg) });
-  else items.push({ icon: 'star', label: 'Fixar no painel', run: () => addProject(dir, '') });
+  items.push({ icon: 'folder', label: 'Copiar pasta do projeto', run: () => copy(dir, 'Pasta copiada') });
+  if (list.some((c) => c.mounts?.length)) {
+    items.push({ icon: 'database', label: `Pastas e volumes (${mountList(list).length})…`, run: () => mountsMenu(anchor, title, list) });
+  }
+  if (!reg) items.push({ icon: 'star', label: 'Fixar no painel', run: () => addProject(dir, '') });
+  // Parado: dá para tirar da lista, seja ele cadastrado ou descoberto sozinho pelos containers
+  if (!running) {
+    items.push({ icon: 'x', label: 'Remover do painel', run: () => removeFromPanel({ reg, project: list[0]?.project || '', title }) });
+  } else if (reg) {
+    items.push({ icon: 'x', label: 'Remover do painel', run: () => removeProject(reg) });
+  }
   openMenu(anchor, title, items);
 }
 
@@ -999,13 +1082,19 @@ async function runCompose(dir, action) {
   const ask = {
     stop: { title: `Parar "${name}"?`, text: 'Os containers do projeto param, mas continuam existindo.', ok: 'Parar' },
     down: { title: `Derrubar "${name}"?`, text: 'Os containers e as redes do projeto serão removidos. Os volumes nomeados são mantidos.', ok: 'Derrubar' },
+    downv: {
+      title: `Derrubar "${name}" e apagar os volumes?`,
+      text: 'Além dos containers e das redes, os volumes nomeados do projeto serão apagados: bancos de dados, arquivos enviados e caches somem de vez, e o projeto sobe do zero na próxima vez. Pastas do seu computador (bind) não são tocadas.',
+      ok: 'Apagar os volumes',
+    },
   }[action];
   const isSelf = dir === state.docker?.selfWorkdir && action !== 'logs';
   if (isSelf) {
-    const off = action === 'stop' || action === 'down';
+    const off = action === 'stop' || action === 'down' || action === 'downv';
     if (!(await askConfirm({
-      title: { up: 'Subir o próprio Vinco?', build: 'Subir o próprio Vinco com build?', restart: 'Reiniciar o próprio Vinco?', stop: 'Parar o próprio Vinco?', down: 'Derrubar o próprio Vinco?', pull: 'Atualizar as imagens do próprio Vinco?' }[action],
-      text: off ? 'O painel vai sair do ar e não consegue se religar sozinho. Para voltar, rode "docker compose up -d" na pasta do Vinco.'
+      title: { up: 'Subir o próprio Vinco?', build: 'Subir o próprio Vinco com build?', restart: 'Reiniciar o próprio Vinco?', stop: 'Parar o próprio Vinco?', down: 'Derrubar o próprio Vinco?', downv: 'Derrubar o Vinco e apagar os dados dele?', pull: 'Atualizar as imagens do próprio Vinco?' }[action],
+      text: action === 'downv' ? 'O painel sai do ar e os volumes dele são apagados. Links, categorias e configurações guardados em volume se perdem. Para voltar, rode "docker compose up -d" na pasta do Vinco.'
+        : off ? 'O painel vai sair do ar e não consegue se religar sozinho. Para voltar, rode "docker compose up -d" na pasta do Vinco.'
         : 'O painel sai do ar por alguns segundos e a tela volta sozinha.',
       ok: COMPOSE_LABELS[action], danger: off,
     }))) return;
@@ -1013,7 +1102,7 @@ async function runCompose(dir, action) {
   try {
     const r = await api('/api/compose/run', { method: 'POST', body: { path: dir, action } });
     if (r.detached) {
-      const off = action === 'stop' || action === 'down';
+      const off = action === 'stop' || action === 'down' || action === 'downv';
       return waitForVinco(off ? 'Desligando o Vinco…' : `${COMPOSE_LABELS[action]}: Vinco…`,
         off ? 'Para religar, rode "docker compose up -d" na pasta do Vinco.' : 'A tela volta sozinha quando ele estiver no ar.');
     }
@@ -1069,46 +1158,186 @@ async function finishJob(job, title, dir) {
   render(false);
 }
 
-$('#jobCopy').addEventListener('click', () => copy($('#jobOutput').textContent));
+$('#jobCopy').addEventListener('click', () => copy($('#jobOutput').textContent, 'Saída copiada'));
 
-let discovered = [];
+/* ------------------------------------------------------------------ */
+/* Terminal de um container                                            */
+/* ------------------------------------------------------------------ */
+// Quem desenha o terminal é a página term.html (emulador próprio). Aqui ela entra num quadro
+// dentro do diálogo e, se o usuário preferir, sai para uma janela só dela.
+const termSrc = (id, embed) => `/term.html?c=${encodeURIComponent(id)}${embed ? '&embed=1' : ''}`;
+
+function openTerminal(c) {
+  $('#termTitle').textContent = `${containerLabel(c)} · terminal`;
+  $('#termDot').className = 'dot warn';
+  $('#termFrame').src = termSrc(c.id, true);
+  $('#termPopout').onclick = () => {
+    $('#termModal').close();
+    const win = window.open(termSrc(c.id, false), `vinco-term-${c.id}`, 'popup=yes,width=920,height=580');
+    if (!win) toast('O navegador bloqueou a janela do terminal', 'err');
+  };
+  $('#termModal').showModal();
+}
+
+// Fechou o diálogo: a página do terminal é descarregada e o shell lá dentro cai junto
+$('#termModal').addEventListener('close', () => {
+  const frame = $('#termFrame');
+  try { frame.contentWindow?.postMessage({ vincoTerm: 'close' }, location.origin); } catch { /* já descarregado */ }
+  frame.src = 'about:blank';
+});
+
+// A página do terminal avisa como está a sessão (ligando, no ar, encerrada)
+window.addEventListener('message', (e) => {
+  if (e.origin !== location.origin || e.source !== $('#termFrame').contentWindow) return;
+  const kind = e.data?.vincoTerm;
+  if (kind === 'ok' || kind === 'warn' || kind === 'err') $('#termDot').className = `dot ${kind}`;
+});
+
+/* ---------- Adicionar projeto: árvore da pasta de projetos ---------- */
+// O painel não adivinha mais quais arquivos são projeto: mostra a pasta em árvore, com TODOS
+// os .yml/.yaml, e quem diz se o escolhido presta é o próprio docker compose (ver /api/compose/check).
+const ptree = { nodes: new Map(), sel: '', seq: 0 };
+
 async function openProjectModal() {
   const form = $('#projForm');
   form.reset();
   $('#projError').textContent = '';
-  $('#projRootHint').textContent = `Precisa estar dentro de ${state.docker?.projectsDir || 'PROJECTS_DIR'}`;
-  $('#projDiscover').innerHTML = '<li class="p-empty">Procurando…</li>';
+  $('#projCheck').hidden = true;
+  $('#pName').placeholder = 'Usa o nome da pasta se ficar vazio'; // o form.reset() não devolve o placeholder
+  $('#projRootHint').textContent = `Dentro de ${state.docker?.projectsDir || 'PROJECTS_DIR'}`;
+  ptree.nodes.clear();
+  ptree.sel = '';
+  $('#projTree').innerHTML = '<li class="p-empty">Abrindo…</li>';
   $('#projModal').showModal();
-  setTimeout(() => form.path.focus(), 50);
+  await treeOpen(state.docker?.projectsDir || '');
+}
+
+async function treeOpen(dir) {
+  const known = ptree.nodes.get(dir);
+  if (known && !known.error) { known.open = true; return treeRender(); }
+  ptree.nodes.set(dir, { open: true, loading: true, dirs: [], files: [] });
+  treeRender();
   try {
-    discovered = (await api('/api/projects/discover')).items;
-    renderDiscover();
-  } catch (e) { $('#projDiscover').innerHTML = `<li class="p-empty">${esc(e.message)}</li>`; }
+    const r = await api(`/api/compose/browse?path=${encodeURIComponent(dir)}`);
+    ptree.nodes.set(dir, { open: true, loading: false, dirs: r.dirs, files: r.files });
+  } catch (e) {
+    ptree.nodes.set(dir, { open: true, loading: false, dirs: [], files: [], error: e.message });
+  }
+  return treeRender();
 }
 
-function renderDiscover() {
-  const root = state.docker?.projectsDir || '';
-  const qv = normalize($('#projFilter').value.trim());
-  const items = discovered.filter((d) => !qv || normalize(d.path).includes(qv));
-  $('#projDiscover').innerHTML = items.length ? items.map((d) => {
-    const running = state.docker?.containers.some((c) => c.workdir === d.path && c.state === 'running');
-    const action = d.self ? '<span class="tag">este painel</span>'
-      : d.registered ? '<span class="tag doc">no painel</span>'
-        : `<button type="button" class="btn btn-ghost" data-add-project="${esc(d.path)}">${icon('plus')}Adicionar</button>`;
+function treeRows(dir, depth) {
+  const n = ptree.nodes.get(dir);
+  if (!n) return '';
+  if (n.loading) return `<li class="p-empty" style="--d:${depth}">abrindo…</li>`;
+  if (n.error) return `<li class="p-empty" style="--d:${depth}">${esc(n.error)}</li>`;
+  const rows = n.dirs.map((d) => {
+    const open = !!ptree.nodes.get(d.path)?.open;
     return `<li>
-      <span class="dot ${running ? 'ok' : 'idle'}" title="${running ? 'rodando' : 'parado'}"></span>
-      <span class="row-text"><span class="row-name"><span>${esc(d.name)}</span></span>
-      <span class="row-sub mono">${esc(d.path.slice(root.length) || '/')}/${esc(d.file)}</span></span>
-      ${action}
+      <button type="button" class="ftree-row" data-tdir="${esc(d.path)}" style="--d:${depth}" aria-expanded="${open}">
+        <span class="chev${open ? ' open' : ''}">${icon('chevron')}</span>${icon('folder')}
+        <span class="ftree-name">${esc(d.name)}</span>
+        ${d.yamls ? `<span class="tag">${d.yamls} yaml</span>` : ''}
+      </button>
+      ${open ? `<ul>${treeRows(d.path, depth + 1)}</ul>` : ''}
     </li>`;
-  }).join('') : '<li class="p-empty">Nenhum docker-compose encontrado.</li>';
+  });
+  rows.push(...n.files.map((f) => {
+    const reg = state.projects.find((p) => p.path === dir && p.file === f.name);
+    return `<li>
+      <button type="button" class="ftree-row file${ptree.sel === f.path ? ' sel' : ''}" data-tfile="${esc(f.path)}" style="--d:${depth}">
+        ${icon('file')}<span class="ftree-name">${esc(f.name)}</span>
+        ${reg ? '<span class="tag doc">no painel</span>' : ''}
+      </button>
+    </li>`;
+  }));
+  if (!rows.length) return `<li class="p-empty" style="--d:${depth}">pasta vazia</li>`;
+  return rows.join('');
 }
 
-$('#projFilter').addEventListener('input', renderDiscover);
-$('#projDiscover').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-add-project]');
-  if (b) addProject(b.dataset.addProject, '', b);
+function treeRender() {
+  $('#projTree').innerHTML = treeRows(state.docker?.projectsDir || '', 0) || '<li class="p-empty">Nada aqui.</li>';
+}
+
+$('#projTree').addEventListener('click', (e) => {
+  const d = e.target.closest('[data-tdir]');
+  if (d) {
+    const n = ptree.nodes.get(d.dataset.tdir);
+    if (n?.open) { n.open = false; return treeRender(); }
+    return treeOpen(d.dataset.tdir);
+  }
+  const f = e.target.closest('[data-tfile]');
+  if (f) return pickCompose(f.dataset.tfile);
+  return undefined;
 });
+
+// Digitou ou colou o caminho na mão: verifica igual
+$('#pPath').addEventListener('change', () => {
+  const v = $('#pPath').value.trim();
+  if (v && /\.ya?ml$/i.test(v)) pickCompose(v);
+});
+
+async function pickCompose(file) {
+  ptree.sel = file;
+  $('#pPath').value = file;
+  $('#projError').textContent = '';
+  treeRender();
+  const box = $('#projCheck');
+  const seq = ++ptree.seq;
+  box.hidden = false;
+  box.className = 'check';
+  box.innerHTML = `<span class="dot warn"></span><div><strong>Verificando…</strong><small>perguntando ao docker compose</small></div>`;
+  let r;
+  try { r = await api('/api/compose/check', { method: 'POST', body: { path: file } }); }
+  catch (e) { r = { ok: false, error: e.message }; }
+  if (seq !== ptree.seq) return; // chegou atrasado: já escolheram outro
+  if (r.ok) {
+    const svc = r.services?.length ? `${r.services.length} ${r.services.length === 1 ? 'serviço' : 'serviços'}: ${r.services.join(', ')}` : 'nenhum serviço declarado';
+    const warn = r.warnings?.length;
+    box.className = `check ${warn ? 'warn' : 'ok'}`;
+    box.innerHTML = `<span class="dot ${warn ? 'warn' : 'ok'}"></span>
+      <div><strong>${warn ? 'Sobe, mas tem aviso' : 'Compose válido'}</strong>
+      <small>${esc(svc)}</small>
+      ${warn ? `<ul class="check-list">${r.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</div>`;
+    if (!$('#pName').value && r.name) $('#pName').placeholder = `Usa "${r.name}" se ficar vazio`;
+    return;
+  }
+  box.className = 'check err';
+  box.innerHTML = `<span class="dot err"></span>
+    <div><strong>${r.compose === false ? 'Isso não é um compose' : 'Esse arquivo não sobe'}</strong>
+    <small>${r.compose === false ? 'O arquivo não tem uma seção "services:".' : 'O docker compose recusou o arquivo:'}</small>
+    ${r.error ? `<pre class="check-err">${esc(r.error)}</pre>` : ''}</div>`;
+}
+
+// Tirar da lista é coisa só do painel: o projeto cadastrado é esquecido e, se ainda sobrarem
+// containers parados, eles ficam escondidos. Nada é apagado no Docker, e se subir de novo, volta.
+async function removeFromPanel({ reg, project, container, title }) {
+  const parado = project || container;
+  if (!(await askConfirm({
+    title: `Remover "${title}" do painel?`,
+    text: parado
+      ? 'Sai da lista e dos contadores. Nada é apagado no Docker: os containers continuam aí, parados. Se o projeto subir de novo, ele volta para a lista sozinho.'
+      : 'Os containers não são afetados.',
+    ok: 'Remover', danger: false,
+  }))) return;
+  try {
+    if (reg) await api(`/api/projects/${reg.id}`, { method: 'DELETE' });
+    if (parado) await api('/api/docker/hidden', { method: 'POST', body: { key: project ? `p:${project}` : `c:${container}` } });
+    if (reg) await loadProjects();
+    await loadDocker();
+    render(false);
+    toast('Removido do painel');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function unhide(key) {
+  try {
+    await api(`/api/docker/hidden/${encodeURIComponent(key)}`, { method: 'DELETE' });
+    await loadDocker();
+    render(false);
+    toast('De volta à lista');
+  } catch (e) { toast(e.message, 'err'); }
+}
 
 async function addProject(path, name, btn) {
   try {
@@ -1116,8 +1345,7 @@ async function addProject(path, name, btn) {
     await loadProjects();
     render(false);
     toast('Projeto adicionado');
-    const d = discovered.find((x) => x.path === path);
-    if (d) { d.registered = true; renderDiscover(); }
+    if ($('#projModal').open) treeRender(); // a árvore passa a mostrar "no painel"
     return true;
   } catch (e) {
     if (btn || !$('#projModal').open) toast(e.message, 'err');
@@ -2605,6 +2833,9 @@ document.addEventListener('click', (e) => {
     const name = state.projects.find((p) => p.path === dir)?.name || dir.split('/').pop();
     return showJob(runningJobs.get(dir), `${name} · em execução`, dir);
   }
+
+  const uh = e.target.closest('[data-unhide]');
+  if (uh) { e.preventDefault(); return unhide(uh.dataset.unhide); }
 
   const m = e.target.closest('[data-menu]');
   if (m) {

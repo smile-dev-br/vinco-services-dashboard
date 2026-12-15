@@ -1023,3 +1023,62 @@ dialog[open] { animation: fade 200ms var(--ease); }
 @media (max-width: 899px) {
   .notif-panel { top: auto; bottom: 0; right: 0; left: 0; width: 100%; max-height: 75dvh; clip-path: none; border-width: 1px 0 0; animation: sheet 260ms var(--ease); }
 }
+
+/* ---------- Terminal (página term.html e diálogo do painel) ---------- */
+:root { --term-bg: #121212; --term-fg: #E6E6E6; }
+.term-page { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--term-bg); }
+.term-page::before { display: none; }
+.term-bar { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.term-bar h1 { margin: 0; font-size: 0.8125rem; font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term-size { font-size: 0.6875rem; color: var(--subtle); }
+.term-screen {
+  flex: 1; min-height: 0; overflow: auto; padding: 8px 12px;
+  background: var(--term-bg); color: var(--term-fg);
+  font-family: var(--mono); font-size: 0.78125rem; line-height: 1.35; white-space: pre;
+}
+.term-screen:focus-within { outline: none; }
+.term-row { white-space: pre; min-height: 1.35em; }
+.term-cur { background: var(--coral); color: #1A1A1A; }
+.term-kb { position: fixed; top: -200px; left: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; }
+.term-note { margin: 0; padding: 10px 14px; font-size: 0.8125rem; background: var(--err-soft); color: var(--err); border-top: 1px solid var(--border); }
+.term-note.warn { background: var(--warn-soft); color: var(--warn); }
+
+/* O terminal dentro do painel: a página acima, num quadro */
+.term-frame { display: block; width: 100%; height: min(60dvh, 520px); border: 0; background: var(--term-bg); }
+#termModal .modal-box { max-height: calc(100dvh - 48px); }
+@media (max-width: 899px) {
+  .term-frame { height: calc(92dvh - 70px); }
+}
+
+/* Caminhos longos no menu ficam em uma linha só */
+@media (min-width: 900px) { .menu { max-width: 460px; } }
+.menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- Árvore para escolher o arquivo compose ---------- */
+.ftree { list-style: none; margin: 0; padding: 4px; max-height: 320px; overflow: auto; background: var(--surface); }
+.ftree ul { list-style: none; margin: 0; padding: 0; }
+.ftree-row {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 6px 8px 6px calc(8px + var(--d, 0) * 14px);
+  font-size: 0.875rem; text-align: left; color: var(--text);
+}
+.ftree-row:hover { background: var(--surface-2); }
+.ftree-row .ico { width: 16px; height: 16px; flex: none; color: var(--subtle); }
+.ftree-row.file .ico { color: var(--accent-text); }
+.ftree-row.sel { background: var(--accent-soft); }
+.ftree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ftree .chev { display: flex; transition: transform 150ms var(--ease); }
+.ftree .chev.open { transform: rotate(90deg); }
+.ftree .p-empty { padding-left: calc(12px + var(--d, 0) * 14px); }
+.ftree .tag { flex: none; }
+
+/* Resultado da verificação do compose */
+.check { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; margin: -6px 0 14px; border: 1px solid var(--border); background: var(--surface-2); }
+.check .dot { margin-top: 5px; }
+.check strong { display: block; font-size: 0.875rem; }
+.check small { display: block; color: var(--muted); font-size: 0.8125rem; line-height: 1.45; }
+.check.ok { background: var(--ok-soft); border-color: transparent; }
+.check.warn { background: var(--warn-soft); border-color: transparent; }
+.check.err { background: var(--err-soft); border-color: transparent; }
+.check-list { margin: 6px 0 0; padding-left: 18px; font-size: 0.8125rem; color: var(--muted); }
+.check-err { margin: 6px 0 0; font-family: var(--mono); font-size: 0.75rem; white-space: pre-wrap; max-height: 140px; overflow: auto; }

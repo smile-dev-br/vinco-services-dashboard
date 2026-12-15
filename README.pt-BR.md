@@ -227,7 +227,7 @@ O painel lê os seus containers Docker automaticamente. Você vê:
 - **Na página inicial**: uma faixa compacta com cada projeto, o status e as portas clicáveis.
 - **Na aba Docker**: cards detalhados por projeto, com cada container, a imagem, a saúde e as portas.
 
-O menu **⋮** de um container permite abrir no navegador, copiar o endereço, salvar como link, e reiniciar, parar ou iniciar.
+O menu **⋮** de um container permite abrir no navegador, copiar o endereço, salvar como link, reiniciar, parar ou iniciar, **abrir um terminal dentro dele** e **copiar a pasta do projeto e os volumes**.
 
 ### Nomes amigáveis
 
@@ -256,7 +256,18 @@ Você pode controlar os projetos que ficam numa pasta do seu computador.
    ```bash
    docker compose up -d
    ```
-3. Na aba **Docker**, clique no card tracejado **Adicionar projeto Docker**. O painel lista todos os `docker-compose.yml` que encontrar nessa pasta: clique em **Adicionar** nos que quiser. Também dá para colar um caminho.
+3. Na aba **Docker**, clique no card tracejado **Adicionar projeto Docker**. Abre a sua pasta de projetos **em árvore**: você vai abrindo as pastas e clica no arquivo que quiser. O painel mostra **todos os `.yml` e `.yaml`**, com qualquer nome (`docker-compose.mock.yml`, `compose.test.yaml`…), e ao lado de cada pasta quantos arquivos desses ela tem.
+
+   Ao clicar num arquivo, o painel **pergunta ao próprio `docker compose`** se ele presta, sem subir nada:
+
+   | Resposta | O que significa |
+   |---|---|
+   | **Compose válido** | Sobe numa boa. Mostra os serviços que ele declara. |
+   | **Sobe, mas tem aviso** | Funciona, mas tem algo a conferir (uma variável sem valor, por exemplo). |
+   | **Esse arquivo não sobe** | O `docker compose` recusou: aparece o erro dele, por exemplo um `.env` que não existe. |
+   | **Isso não é um compose** | É um YAML de outra coisa (pipeline de CI, Kubernetes…): não tem `services:`. |
+
+   Também dá para colar o caminho direto no campo **Arquivo escolhido** — ele é verificado do mesmo jeito. Cada pasta entra no painel com **um** arquivo compose; para trocar, remova o projeto e cadastre o outro.
 
 Cada projeto ganha estas ações no menu **⋮**:
 
@@ -267,10 +278,45 @@ Cada projeto ganha estas ações no menu **⋮**:
 | Reiniciar | `docker compose restart` |
 | Parar | `docker compose stop` |
 | Derrubar (down) | `docker compose down` (pede confirmação) |
+| Derrubar e apagar volumes (down -v) | `docker compose down -v --remove-orphans` (pede confirmação) |
 | Atualizar imagens | `docker compose pull` |
 | Ver logs | `docker compose logs --tail 300` |
 
 A saída do comando aparece ao vivo numa janela.
+
+> **Cuidado com o `down -v`.** Ele é o "recomeçar do zero": apaga os volumes nomeados do projeto, ou seja, bancos de dados, arquivos enviados e caches. Pastas do seu computador montadas no projeto (`./data:/app/data`) **não** são tocadas. O painel pede confirmação e explica o que vai sumir.
+
+### Tirar um projeto parado da lista
+
+Projeto parado que você não quer mais ver: **⋮ → Remover do painel**. Vale para qualquer um — o que você cadastrou e também o que o painel descobriu sozinho pelos containers.
+
+- É só do painel: **nada é apagado no Docker**. Os containers continuam lá, parados.
+- A opção só aparece quando **nada do projeto está rodando**.
+- Se o projeto subir de novo, ele **volta sozinho** para a lista. Assim nada fica rodando sem aparecer.
+- O que está fora aparece no card **Fora da lista**, no fim da aba Docker, com o botão **Mostrar** para trazer de volta.
+
+Container avulso (sem projeto compose) parado tem a mesma opção no **⋮** dele.
+
+### Pastas e volumes (o painel mostra, você copia)
+
+Tanto o menu de um container quanto o de um projeto têm:
+
+- **Copiar pasta do projeto**: o caminho da pasta no seu computador, pronto para colar no terminal ou no gerenciador de arquivos.
+- **Pastas e volumes (n)…**: a lista do que está montado. Cada item mostra o nome (ou a pasta) e onde ele aparece dentro do container; clicar copia o caminho **no host**:
+  - pastas suas (bind) viram o caminho real, ex. `/home/voce/projetos/loja/data`;
+  - volumes nomeados viram o caminho do Docker, ex. `/var/lib/docker/volumes/loja_pgdata/_data` (ler esse caminho normalmente exige `sudo`).
+- **Copiar a lista toda**: tudo de uma vez, um por linha, no formato `caminho no container` + tabulação + `caminho no host`.
+
+O painel **não abre** essas pastas: ele só entrega o caminho.
+
+### Terminal dentro do container
+
+No menu **⋮** de um container que esteja no ar, **Abrir terminal…** abre um shell dentro dele — o mesmo que `docker exec -it <container> bash`. Se a imagem não tiver `bash`, o painel usa `sh` (serve para Alpine e imagens enxutas).
+
+- O terminal abre numa janela do painel. O botão de seta no topo move a sessão para **uma janela só dela**, que você pode deixar de lado enquanto usa o painel.
+- Funciona o de sempre: histórico com as setas, `Tab`, `Ctrl+C`, cores, `vim`, `top`, `htop`. Colar com `Ctrl+Shift+V`; copiar, selecionando com o mouse e `Ctrl+Shift+C`.
+- Fechar a janela encerra a sessão. Uma sessão esquecida sem página aberta se encerra sozinha em 10 minutos.
+- O terminal depende de `DOCKER_CONTROL=true` e **não** abre no próprio container do Vinco (a não ser no modo completo do plugin Vinco Docker).
 
 Projetos que já estão rodando a partir de `PROJECTS_DIR` ganham esses botões automaticamente. Projetos cadastrados que estejam desligados continuam aparecendo, com o botão **Subir**.
 

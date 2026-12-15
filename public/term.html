@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Terminal · Vinco</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="fonts/fonts.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="term-page">
+  <!-- Barra só na janela própria; dentro do painel quem mostra o nome é o diálogo -->
+  <header class="term-bar" id="termBar" hidden>
+    <span class="dot warn" id="termDot"></span>
+    <h1 class="mono" id="termName">terminal</h1>
+    <span class="term-size mono" id="termSize"></span>
+  </header>
+
+  <div class="term-screen" id="screen" tabindex="0" role="application" aria-label="Terminal do container">
+    <div class="term-sb" id="sb"></div>
+    <div class="term-grid" id="grid"></div>
+  </div>
+
+  <p class="term-note" id="termNote" hidden></p>
+
+  <script src="term.js"></script>
+</body>
+</html>

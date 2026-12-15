@@ -123,9 +123,11 @@ const q = {
 /* ------------------------------------------------------------------ */
 /* Docker (API via socket unix)                                        */
 /* ------------------------------------------------------------------ */
-function dockerRequest(method, apiPath, timeout = 4000) {
+function dockerRequest(method, apiPath, timeout = 4000, body = null) {
+  const payload = body === null ? null : JSON.stringify(body);
   return new Promise((resolve, reject) => {
-    const req = http.request({ socketPath: DOCKER_SOCKET, path: apiPath, method, timeout }, (res) => {
+    const headers = payload === null ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) };
+    const req = http.request({ socketPath: DOCKER_SOCKET, path: apiPath, method, timeout, headers }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (c) => (body += c));
@@ -136,7 +138,7 @@ function dockerRequest(method, apiPath, timeout = 4000) {
     });
     req.on('timeout', () => req.destroy(new Error('Docker timeout')));
     req.on('error', reject);
-    req.end();
+    req.end(payload);
   });
 }
 
@@ -190,13 +192,30 @@ async function dockerOverview() {
         // O projeto do próprio Vinco aparece com o nome dele, não com o da pasta onde foi instalado
         projectLabel: selfId && c.Id.startsWith(selfId) && labels['com.docker.compose.project'] ? 'Vinco · Painel de Serviços' : '',
         ports,
+        // Pastas e volumes do container, no caminho do host (o painel só mostra e copia, não abre)
+        mounts: (c.Mounts || [])
+          .filter((mt) => mt.Source && (mt.Type === 'bind' || mt.Type === 'volume'))
+          .map((mt) => ({ type: mt.Type, name: mt.Name || '', source: mt.Source, dest: mt.Destination || '', rw: mt.RW !== false })),
       };
     })
     .filter((c) => !c.hidden);
   const mode = selfMode();
-  const visible = mode === 'hidden' ? list.filter((c) => !c.self) : list;
+  let visible = mode === 'hidden' ? list.filter((c) => !c.self) : list;
+  // Tirados da lista pelo usuário: ficam de fora enquanto estiverem parados
+  const hiddenKeys = new Set(q.hidden.all().map((r) => r.key));
+  const hiddenInfo = [];
+  for (const key of hiddenKeys) {
+    const mine = visible.filter((c) => (key.startsWith('p:') ? c.project === key.slice(2) : c.name === key.slice(2)));
+    // Sumiu do Docker (foi derrubado de vez) ou voltou a rodar: a marca não serve mais
+    if (!mine.length || mine.some((c) => c.state === 'running')) { q.unhide.run(key); hiddenKeys.delete(key); continue; }
+    hiddenInfo.push({ key, title: key.slice(2), total: mine.length });
+  }
+  if (hiddenKeys.size) {
+    visible = visible.filter((c) => !hiddenKeys.has(c.project ? `p:${c.project}` : `c:${c.name}`));
+  }
   return {
     available: true,
+    hidden: hiddenInfo.sort((a, b) => a.title.localeCompare(b.title, 'pt-BR')),
     selfMode: mode,
     control: DOCKER_CONTROL,
     compose: composeEnabled(),
@@ -220,6 +239,8 @@ const COMPOSE_ACTIONS = {
   restart: ['restart'],
   stop: ['stop'],
   down: ['down'],
+  // Derruba e apaga os volumes nomeados do projeto: o banco e os dados criados somem, tudo recomeça do zero
+  downv: ['down', '-v', '--remove-orphans'],
   pull: ['pull'],
   logs: ['logs', '--tail', '300', '--no-color', '--timestamps'],
 };
@@ -231,7 +252,13 @@ if (!db.prepare('PRAGMA table_info(projects)').all().some((c) => c.name === 'des
 }
 // Nomes amigáveis dos containers. Chave: "<projeto compose>/<serviço>" ou "/<nome do container>"
 db.exec('CREATE TABLE IF NOT EXISTS service_names (key TEXT PRIMARY KEY, name TEXT NOT NULL)');
+// Tirados da lista pelo usuário. Chave: "p:<projeto compose>" ou "c:<nome do container>".
+// Vale só enquanto estiver tudo parado: subiu de novo, volta para a lista (nada fica invisível no ar).
+db.exec('CREATE TABLE IF NOT EXISTS hidden_items (key TEXT PRIMARY KEY, hidden_at INTEGER NOT NULL)');
 q.serviceNames = db.prepare('SELECT key, name FROM service_names');
+q.hidden = db.prepare('SELECT key FROM hidden_items');
+q.hide = db.prepare('INSERT INTO hidden_items (key, hidden_at) VALUES (?, ?) ON CONFLICT(key) DO NOTHING');
+q.unhide = db.prepare('DELETE FROM hidden_items WHERE key = ?');
 q.setServiceName = db.prepare('INSERT INTO service_names (key, name) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name');
 q.delServiceName = db.prepare('DELETE FROM service_names WHERE key = ?');
 q.updProject = db.prepare('UPDATE projects SET name = ?, description = ? WHERE id = ?');
@@ -272,22 +299,96 @@ function resolveCompose(input, preferredFile) {
   return { dir, file };
 }
 
-function discoverCompose() {
+
+// Pastas que nunca interessam na árvore de projetos
+const SKIP_DIRS = ['node_modules', 'vendor', 'dist', 'build', 'target', '__pycache__', '.git'];
+
+// Espia uma pasta só para saber se vale abrir: quantos .yml tem e se tem subpastas
+function peekDir(dir) {
+  try {
+    const es = fs.readdirSync(dir, { withFileTypes: true });
+    return {
+      yamls: es.filter((e) => e.isFile() && /\.ya?ml$/i.test(e.name)).length,
+      subs: es.some((e) => e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIRS.includes(e.name)),
+    };
+  } catch { return { yamls: 0, subs: false }; }
+}
+
+// Um nível da árvore: subpastas e todos os arquivos .yml/.yaml (o nome do arquivo não importa,
+// quem diz se é um compose de verdade é a verificação, no composeCheck)
+function browseProjects(input) {
+  const abs = insideProjects(String(input || '').trim() || PROJECTS_DIR);
+  if (!abs) throw new Error(`O caminho precisa estar dentro de ${PROJECTS_DIR || '(PROJECTS_DIR não configurado)'}`);
+  let entries;
+  try { entries = fs.readdirSync(abs, { withFileTypes: true }); } catch { throw Object.assign(new Error('Pasta não encontrada'), { status: 404 }); }
+  const byName = (x, y) => x.name.localeCompare(y.name, 'pt-BR');
+  const dirs = entries
+    .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIRS.includes(e.name))
+    .map((e) => { const dp = path.join(abs, e.name); return { name: e.name, path: dp, ...peekDir(dp) }; })
+    .sort(byName);
+  const files = entries
+    .filter((e) => e.isFile() && !e.name.startsWith('.') && /\.ya?ml$/i.test(e.name))
+    .map((e) => ({ name: e.name, path: path.join(abs, e.name) }))
+    .sort(byName);
+  return { root: PROJECTS_DIR, path: abs, parent: abs === PROJECTS_DIR ? null : path.dirname(abs), dirs, files };
+}
+
+/* ---------- Verificação de um arquivo compose ---------- */
+// Quem decide se o arquivo presta é o próprio docker compose ("config"): ele resolve variáveis,
+// lê os env_file e reclama do que falta. Não sobe nada.
+const cleanWarn = (line) => {
+  const m = line.match(/level=warning msg="(.*?)"\s*$/);
+  const text = (m ? m[1] : line).replace(/\\"/g, '"').trim();
+  return PROJECTS_DIR ? text.split(PROJECTS_DIR + '/').join('') : text;
+};
+
+// Nomes dos serviços na saída normalizada do "config"
+function serviceNames(yaml) {
   const out = [];
-  if (!composeEnabled()) return out;
-  const walk = (dir, depth) => {
-    if (depth > 4 || out.length >= 300) return;
-    let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    const file = COMPOSE_NAMES.find((n) => entries.some((e) => e.isFile() && e.name === n));
-    if (file) out.push({ path: dir, file, name: path.basename(dir) });
-    for (const e of entries) {
-      if (!e.isDirectory() || e.name.startsWith('.') || ['node_modules', 'vendor', 'dist', 'build', 'target', '__pycache__'].includes(e.name)) continue;
-      walk(path.join(dir, e.name), depth + 1);
-    }
-  };
-  walk(PROJECTS_DIR, 0);
-  return out.sort((a, b) => a.path.localeCompare(b.path, 'pt-BR'));
+  const lines = yaml.split('\n');
+  const start = lines.findIndex((l) => /^services:\s*$/.test(l));
+  if (start < 0) return out;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^\S/.test(lines[i])) break;
+    const m = lines[i].match(/^ {2}([\w.-]+):\s*$/);
+    if (m) out.push(m[1]);
+  }
+  return out;
+}
+
+function composeCheck(file) {
+  const dir = path.dirname(file);
+  let raw = '';
+  try { raw = fs.readFileSync(file, 'utf8'); } catch { /* o compose reclama por mim */ }
+  const parece = /^\s*services:/m.test(raw);
+  return new Promise((resolve) => {
+    const child = spawn('docker', ['compose', '--ansi', 'never', '--project-directory', dir, '-f', file, 'config'], { cwd: dir });
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => child.kill('SIGTERM'), 25_000);
+    child.stdout.on('data', (c) => { out += c; if (out.length > 500_000) child.kill('SIGTERM'); });
+    child.stderr.on('data', (c) => { err += c; });
+    child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, compose: parece, error: `Não consegui rodar o docker compose: ${e.message}` }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      const notes = err.split('\n').map((l) => l.trim()).filter(Boolean).map(cleanWarn);
+      if (code !== 0) {
+        return resolve({
+          ok: false,
+          compose: parece,
+          error: (notes.filter((n) => !/is obsolete/.test(n)).join('\n') || `docker compose terminou com código ${code}`).slice(0, 800),
+        });
+      }
+      const services = serviceNames(out);
+      resolve({
+        ok: true,
+        compose: true,
+        name: (out.match(/^name:\s*(\S+)/m) || [])[1] || path.basename(dir),
+        services,
+        warnings: notes.filter((n) => !/is obsolete/.test(n)).slice(0, 8),
+      });
+    });
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -597,6 +698,121 @@ function startJob(dir, file, action, label) {
     append(`\n${code === 0 ? '✓ concluído' : `✗ terminou com código ${code}`} em ${((job.ended - job.started) / 1000).toFixed(1)} s\n`);
   });
   return job;
+}
+
+/* ------------------------------------------------------------------ */
+/* Terminal (docker exec com TTY)                                      */
+/* ------------------------------------------------------------------ */
+// O painel abre um shell dentro do container pelo mesmo socket do Docker. A ligação do Docker é
+// "crua" (um cano de bytes nos dois sentidos); o navegador fala com ela por duas rotas simples:
+// a saída desce por SSE (/stream) e o que o usuário digita sobe por POST (/input). Sem bibliotecas.
+const terms = new Map();
+let termSeq = 0;
+const TERM_MAX = 8;
+const TERM_IDLE = 10 * 60_000;   // sem página ligada: encerra sozinho
+const TERM_SCROLLBACK = 120_000; // bytes guardados para a página que abrir depois
+
+// Abre a ligação crua com o Docker (HTTP 101: a partir daí o socket é só bytes)
+function dockerHijack(apiPath, body) {
+  const payload = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      socketPath: DOCKER_SOCKET,
+      path: apiPath,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+        Connection: 'Upgrade',
+        Upgrade: 'tcp',
+      },
+    });
+    req.on('upgrade', (_res, socket) => { socket.setNoDelay(true); resolve(socket); });
+    req.on('response', (res) => {
+      let b = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { b += c; });
+      res.on('end', () => reject(new Error(`Docker ${res.statusCode}: ${b.slice(0, 200)}`)));
+    });
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
+// Tenta o bash; se a imagem não tiver, cai no sh (alpine, distroless com busybox…)
+const TERM_CMD = ['/bin/sh', '-c', 'if command -v bash >/dev/null 2>&1; then exec bash; fi; exec sh'];
+
+async function termOpen(containerId, cols, rows) {
+  for (const [id, t] of terms) if (t.closed && !t.res) terms.delete(id);
+  if (terms.size >= TERM_MAX) throw new Error('Muitos terminais abertos. Feche um antes de abrir outro.');
+  const ex = await dockerRequest('POST', `/containers/${containerId}/exec`, 10_000, {
+    AttachStdin: true,
+    AttachStdout: true,
+    AttachStderr: true,
+    Tty: true,
+    Env: ['TERM=xterm-256color', 'COLUMNS=' + cols, 'LINES=' + rows],
+    Cmd: TERM_CMD,
+  });
+  const sock = await dockerHijack(`/exec/${ex.Id}/start`, { Detach: false, Tty: true });
+  const id = `t${++termSeq}`;
+  const term = { id, exec: ex.Id, container: containerId, sock, res: null, buf: [], size: 0, closed: false, touched: Date.now() };
+  terms.set(id, term);
+  sock.on('data', (chunk) => {
+    term.touched = Date.now();
+    term.buf.push(chunk);
+    term.size += chunk.length;
+    while (term.size > TERM_SCROLLBACK && term.buf.length > 1) term.size -= term.buf.shift().length;
+    termSend(term, 'o', chunk.toString('base64'));
+  });
+  const end = () => {
+    if (term.closed) return;
+    term.closed = true;
+    termSend(term, 'end', '');
+    try { term.res?.end(); } catch { /* já fechado */ }
+    term.res = null;
+    setTimeout(() => terms.delete(id), 60_000);
+  };
+  sock.on('close', end);
+  sock.on('error', end);
+  await termResize(term, cols, rows).catch(() => {});
+  return term;
+}
+
+function termSend(term, event, data) {
+  if (!term.res) return;
+  try { term.res.write(`event: ${event}\ndata: ${data}\n\n`); } catch { term.res = null; }
+}
+
+const termResize = (term, cols, rows) => dockerRequest('POST', `/exec/${term.exec}/resize?h=${rows}&w=${cols}`, 5000);
+
+function termClose(term) {
+  try { term.sock.end(); } catch { /* já fechado */ }
+  try { term.sock.destroy(); } catch { /* já fechado */ }
+  term.closed = true;
+}
+
+// Terminal sem página ligada há muito tempo (guia fechada sem avisar) não fica de pé para sempre
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, t] of terms) {
+    if (t.closed && !t.res) { terms.delete(id); continue; }
+    if (!t.res && now - t.touched > TERM_IDLE) { termClose(t); terms.delete(id); continue; }
+    if (t.res) { try { t.res.write(': ping\n\n'); } catch { t.res = null; } } // segura a ligação aberta
+  }
+}, 30_000).unref();
+
+// O container existe, está no ar e pode receber um shell pelo painel?
+async function termTarget(short) {
+  if (!DOCKER_CONTROL) throw Object.assign(new Error('Controle de containers desativado (DOCKER_CONTROL=false)'), { status: 403 });
+  const list = await dockerRequest('GET', '/containers/json?all=1');
+  const target = list.find((c) => c.Id.startsWith(short));
+  if (!target) throw Object.assign(new Error('Container não encontrado'), { status: 404 });
+  if (target.State !== 'running') throw Object.assign(new Error('O container precisa estar no ar para abrir o terminal'), { status: 400 });
+  if (target.Labels?.['dashboard.hide'] === 'true') throw Object.assign(new Error('Container escondido do painel'), { status: 403 });
+  if (selfId && target.Id.startsWith(selfId) && selfMode() !== 'full') {
+    throw Object.assign(new Error('O painel não abre terminal em si mesmo (ative o modo completo no plugin Vinco Docker)'), { status: 400 });
+  }
+  return target;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1603,21 +1819,108 @@ G fetch --quiet --no-tags "$1" "$2" && G merge --ff-only --quiet FETCH_HEAD`, 's
     return send(res, 200, { ok: true });
   }
 
+  // Terminal: abre um shell dentro do container e devolve o número da sessão
+  if ((mm = p.match(/^\/api\/docker\/([a-f0-9]{12,64})\/terminal$/)) && m === 'POST') {
+    const target = await termTarget(mm[1]);
+    const b = await readJson(req);
+    const cols = Math.min(400, Math.max(20, Number(b.cols) || 80));
+    const rows = Math.min(200, Math.max(5, Number(b.rows) || 24));
+    const term = await termOpen(target.Id, cols, rows);
+    return send(res, 201, { term: term.id, container: target.Id.slice(0, 12), name: (target.Names?.[0] || '').replace(/^\//, '') });
+  }
+  if ((mm = p.match(/^\/api\/term\/(t\d+)\/stream$/)) && m === 'GET') {
+    const term = terms.get(mm[1]);
+    if (!term) return send(res, 404, { error: 'Terminal não encontrado' });
+    if (term.res) { try { term.res.end(); } catch { /* troca de página */ } }
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    term.res = res;
+    term.touched = Date.now();
+    // Quem chega depois (nova janela) recebe o que já tinha passado na tela
+    if (term.buf.length) termSend(term, 'o', Buffer.concat(term.buf).toString('base64'));
+    if (term.closed) { termSend(term, 'end', ''); return res.end(); }
+    req.on('close', () => { if (term.res === res) term.res = null; term.touched = Date.now(); });
+    return undefined;
+  }
+  if ((mm = p.match(/^\/api\/term\/(t\d+)\/input$/)) && m === 'POST') {
+    const term = terms.get(mm[1]);
+    if (!term || term.closed) return send(res, 404, { error: 'Terminal encerrado' });
+    const b = await readJson(req, 200_000);
+    term.touched = Date.now();
+    try { term.sock.write(Buffer.from(String(b.data || ''), 'base64')); } catch { return send(res, 400, { error: 'Terminal encerrado' }); }
+    return send(res, 200, { ok: true });
+  }
+  if ((mm = p.match(/^\/api\/term\/(t\d+)\/resize$/)) && m === 'POST') {
+    const term = terms.get(mm[1]);
+    if (!term || term.closed) return send(res, 404, { error: 'Terminal encerrado' });
+    const b = await readJson(req);
+    const cols = Math.min(400, Math.max(20, Number(b.cols) || 80));
+    const rows = Math.min(200, Math.max(5, Number(b.rows) || 24));
+    await termResize(term, cols, rows).catch(() => {});
+    return send(res, 200, { ok: true });
+  }
+  if ((mm = p.match(/^\/api\/term\/(t\d+)$/)) && m === 'DELETE') {
+    const term = terms.get(mm[1]);
+    if (term) { termClose(term); terms.delete(term.id); }
+    return send(res, 200, { ok: true });
+  }
+
+  // Tirar da lista / trazer de volta (só o painel: não mexe em nada no Docker)
+  if (p === '/api/docker/hidden' && m === 'POST') {
+    const b = await readJson(req);
+    const key = str(b.key, 300);
+    if (!/^[pc]:.+/.test(key)) return send(res, 400, { error: 'Item inválido' });
+    const list = await dockerRequest('GET', '/containers/json?all=1');
+    const mine = list.filter((c) => (key.startsWith('p:')
+      ? (c.Labels || {})['com.docker.compose.project'] === key.slice(2)
+      : (c.Names?.[0] || '').replace(/^\//, '') === key.slice(2)));
+    if (!mine.length) return send(res, 404, { error: 'Não encontrei esse projeto ou container' });
+    if (mine.some((c) => c.State === 'running')) return send(res, 400, { error: 'Só dá para tirar da lista o que está parado' });
+    q.hide.run(key, Date.now());
+    return send(res, 200, { ok: true });
+  }
+  if ((mm = p.match(/^\/api\/docker\/hidden\/(.+)$/)) && m === 'DELETE') {
+    q.unhide.run(decodeURIComponent(mm[1]));
+    return send(res, 200, { ok: true });
+  }
+
   if (p === '/api/projects' && m === 'GET') {
     return send(res, 200, { enabled: composeEnabled(), root: PROJECTS_DIR, projects: q.projects.all() });
   }
-  if (p === '/api/projects/discover' && m === 'GET') {
-    const registered = new Set(q.projects.all().map((x) => x.path));
-    const self = await getSelfWorkdir();
-    const hideSelf = selfMode() === 'hidden';
-    const items = discoverCompose().filter((d) => !(hideSelf && d.path === self));
-    return send(res, 200, { root: PROJECTS_DIR, items: items.map((d) => ({ ...d, registered: registered.has(d.path), self: d.path === self })) });
+  // Árvore da pasta de projetos: o usuário navega e escolhe o arquivo (qualquer .yml/.yaml)
+  if (p === '/api/compose/browse' && m === 'GET') {
+    if (!composeEnabled()) return send(res, 403, { error: 'Projetos compose desativados (configure PROJECTS_DIR e DOCKER_CONTROL)' });
+    return send(res, 200, browseProjects(url.searchParams.get('path')));
+  }
+  // "Esse arquivo é um compose que presta?" — pergunta para o próprio docker compose, sem subir nada
+  if (p === '/api/compose/check' && m === 'POST') {
+    if (!composeEnabled()) return send(res, 403, { error: 'Projetos compose desativados (configure PROJECTS_DIR e DOCKER_CONTROL)' });
+    const b = await readJson(req);
+    const abs = insideProjects(String(b.path || '').trim());
+    if (!abs) return send(res, 400, { error: `O caminho precisa estar dentro de ${PROJECTS_DIR}` });
+    if (!/\.ya?ml$/i.test(abs)) return send(res, 400, { error: 'Escolha um arquivo .yml ou .yaml' });
+    let st;
+    try { st = fs.statSync(abs); } catch { return send(res, 404, { error: 'Arquivo não encontrado' }); }
+    if (!st.isFile()) return send(res, 400, { error: 'Escolha um arquivo, não uma pasta' });
+    const r = await composeCheck(abs);
+    const reg = q.projectByPath.get(path.dirname(abs));
+    return send(res, 200, { ...r, path: abs, registered: reg ? reg.file : '' });
   }
   if (p === '/api/projects' && m === 'POST') {
     if (!composeEnabled()) return send(res, 403, { error: 'Projetos compose desativados (configure PROJECTS_DIR e DOCKER_CONTROL)' });
     const b = await readJson(req);
     const { dir, file } = resolveCompose(b.path, b.file);
-    if (q.projectByPath.get(dir)) return send(res, 409, { error: 'Esse projeto já está cadastrado' });
+    const jaTem = q.projectByPath.get(dir);
+    if (jaTem) {
+      return send(res, 409, {
+        error: jaTem.file === file ? 'Esse projeto já está cadastrado'
+          : `Esta pasta já está no painel com o arquivo "${jaTem.file}". Remova o projeto antes de cadastrar outro arquivo dela.`,
+      });
+    }
     const name = str(b.name, 80) || path.basename(dir);
     const id = q.insProject.run(name, dir, file, str(b.description, 200)).lastInsertRowid;
     return send(res, 201, q.projectById.get(id));
@@ -1748,7 +2051,7 @@ const server = http.createServer(async (req, res) => {
     return serveFile(res, PUBLIC_DIR, rel);
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch { /* sem transação aberta */ }
-    return send(res, 400, { error: e.message });
+    return send(res, e.status || 400, { error: e.message });
   }
 });
 

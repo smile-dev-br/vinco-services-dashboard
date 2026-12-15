@@ -250,7 +250,7 @@ The panel reads your Docker containers automatically. You'll see:
 - **On the home page**: one compact strip with each project, its status and clickable ports.
 - **In the Docker tab**: detailed cards for each project, with every container, its image, health and ports.
 
-The **⋮** menu of a container lets you open it in the browser, copy its address, save it as a link, and restart, stop or start it.
+The **⋮** menu of a container lets you open it in the browser, copy its address, save it as a link, restart, stop or start it, **open a terminal inside it** and **copy the project folder and its volumes**.
 
 ### Friendly names
 
@@ -279,7 +279,18 @@ You can control projects that live in one folder of your computer.
    ```bash
    docker compose up -d
    ```
-3. In the **Docker** tab, click the dashed card **Adicionar projeto Docker**. The panel lists every `docker-compose.yml` it finds in that folder: click **Adicionar** on the ones you want. You can also paste a path.
+3. In the **Docker** tab, click the dashed card **Adicionar projeto Docker**. Your projects folder opens **as a tree**: expand the folders and click the file you want. The panel shows **every `.yml` and `.yaml`**, whatever it is called (`docker-compose.mock.yml`, `compose.test.yaml`…), and marks how many of those each folder holds.
+
+   When you click a file, the panel **asks `docker compose` itself** whether it is any good, without starting anything:
+
+   | Answer | What it means |
+   |---|---|
+   | **Compose válido** (valid) | It will come up. Lists the services it declares. |
+   | **Sobe, mas tem aviso** (comes up, with a warning) | It works, but something is worth a look — a variable with no value, say. |
+   | **Esse arquivo não sobe** (this one will not come up) | `docker compose` rejected it, and its error is shown — an `.env` that does not exist, for instance. |
+   | **Isso não é um compose** (not a compose file) | It is YAML for something else (a CI pipeline, Kubernetes…): no `services:` section. |
+
+   You can also paste the path straight into the **Arquivo escolhido** field — it gets checked the same way. Each folder goes into the panel with **one** compose file; to swap, remove the project and add the other one.
 
 Each project now has these actions in its **⋮** menu:
 
@@ -290,10 +301,45 @@ Each project now has these actions in its **⋮** menu:
 | Reiniciar | `docker compose restart` |
 | Parar | `docker compose stop` |
 | Derrubar (down) | `docker compose down` (asks for confirmation) |
+| Derrubar e apagar volumes (down -v) | `docker compose down -v --remove-orphans` (asks for confirmation) |
 | Atualizar imagens | `docker compose pull` |
 | Ver logs | `docker compose logs --tail 300` |
 
 The command output appears live in a window.
+
+> **Careful with `down -v`.** This is the "start from scratch" action: it deletes the project's named volumes — databases, uploads and caches. Folders of your own computer mounted into the project (`./data:/app/data`) are **not** touched. The panel asks for confirmation and spells out what will be lost.
+
+### Take a stopped project off the list
+
+A stopped project you no longer want to see: **⋮ → Remover do painel** (remove from the panel). It works for any of them — the ones you added and the ones the panel found by itself from the containers.
+
+- It only affects the panel: **nothing is deleted in Docker**. The containers stay there, stopped.
+- The option shows up only when **nothing in the project is running**.
+- If the project comes back up, it **returns to the list by itself**. Nothing ever runs without being shown.
+- What is off the list shows in the **Fora da lista** card at the end of the Docker tab, with a **Mostrar** button to bring it back.
+
+A standalone stopped container (no compose project) has the same option in its own **⋮**.
+
+### Folders and volumes (the panel shows them, you copy them)
+
+Both the container menu and the project menu have:
+
+- **Copiar pasta do projeto**: the project folder path on your computer, ready to paste into a terminal or a file manager.
+- **Pastas e volumes (n)…**: what is mounted. Each item shows the name (or folder) and where it shows up inside the container; clicking copies the path **on the host**:
+  - your own folders (bind mounts) give the real path, e.g. `/home/you/projects/shop/data`;
+  - named volumes give the Docker path, e.g. `/var/lib/docker/volumes/shop_pgdata/_data` (reading that path usually needs `sudo`).
+- **Copiar a lista toda**: all of them at once, one per line, as `path inside the container` + tab + `path on the host`.
+
+The panel never **opens** those folders: it only hands you the path.
+
+### Terminal inside a container
+
+In the **⋮** menu of a running container, **Abrir terminal…** opens a shell inside it — the same as `docker exec -it <container> bash`. If the image has no `bash`, the panel falls back to `sh` (good for Alpine and slim images).
+
+- The terminal opens in a panel window. The arrow button at the top moves the session to **a window of its own**, which you can keep aside while you use the panel.
+- The usual things work: arrow-key history, `Tab`, `Ctrl+C`, colours, `vim`, `top`, `htop`. Paste with `Ctrl+Shift+V`; copy by selecting with the mouse and `Ctrl+Shift+C`.
+- Closing the window ends the session. A forgotten session with no page attached ends by itself after 10 minutes.
+- The terminal needs `DOCKER_CONTROL=true` and does **not** open inside Vinco's own container (unless the Vinco Docker plugin is in full mode).
 
 Projects that are already running from inside `PROJECTS_DIR` get these buttons automatically. Stopped projects you added stay visible with a **Subir** (start) button.
 

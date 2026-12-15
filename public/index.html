@@ -257,20 +257,22 @@
       </header>
       <div class="modal-body">
         <div class="field">
-          <label for="pPath">Caminho da pasta ou do docker-compose.yml</label>
-          <input id="pPath" name="path" class="mono" required autocapitalize="off" spellcheck="false" placeholder="/home/usuario/projetos/meu-projeto">
+          <label>Escolha o arquivo compose</label>
           <small class="hint" id="projRootHint"></small>
+          <div class="browser">
+            <ul class="ftree" id="projTree"><li class="p-empty">Abrindo…</li></ul>
+          </div>
         </div>
+        <div class="field">
+          <label for="pPath">Arquivo escolhido</label>
+          <input id="pPath" name="path" class="mono" required autocapitalize="off" spellcheck="false" placeholder="clique num arquivo da árvore, ou cole o caminho">
+        </div>
+        <div class="check" id="projCheck" hidden></div>
         <div class="field">
           <label for="pName">Nome no painel <span class="opt">opcional</span></label>
           <input id="pName" name="name" maxlength="80" placeholder="Usa o nome da pasta se ficar vazio">
         </div>
         <p class="form-error" id="projError" role="alert"></p>
-        <div class="discover-head">
-          <span>Encontrados na pasta de projetos</span>
-          <input type="search" id="projFilter" placeholder="Filtrar…" autocomplete="off">
-        </div>
-        <ul class="discover" id="projDiscover"><li class="p-empty">Procurando…</li></ul>
       </div>
       <footer class="modal-foot">
         <span class="spacer"></span>
@@ -397,6 +399,19 @@
         <button type="button" class="icon-btn" data-close aria-label="Fechar"><span data-icon="x"></span></button>
       </header>
       <pre class="job-output" id="jobOutput"></pre>
+    </div>
+  </dialog>
+
+  <!-- Terminal de um container (a página term.html roda aqui dentro) -->
+  <dialog class="modal modal-wide" id="termModal">
+    <div class="modal-box">
+      <header class="modal-head">
+        <span class="dot warn" id="termDot"></span>
+        <h2 id="termTitle" class="mono">terminal</h2>
+        <button type="button" class="icon-btn" id="termPopout" aria-label="Abrir numa janela só dele"><span data-icon="external"></span></button>
+        <button type="button" class="icon-btn" data-close aria-label="Fechar"><span data-icon="x"></span></button>
+      </header>
+      <iframe class="term-frame" id="termFrame" title="Terminal do container" allow="clipboard-read; clipboard-write"></iframe>
     </div>
   </dialog>
 
